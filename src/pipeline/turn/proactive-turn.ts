@@ -75,12 +75,18 @@ export async function generatePersonaProactiveText(
   chatId: number,
   botUid: number,
   intentBlock: string,
+  opts?: { channel?: boolean },
 ): Promise<string | null> {
   try {
     const recent = await getRecent(chatId, 15);
-    if (recent.length === 0) return null;
-    const current = recent.at(-1)!;
-    const contextStr = slimContextForAI(recent.slice(0, -1), current, botUid);
+    // 频道模式（channel-as-chat）：频道没有成员消息，ctx 里只有它自己以前
+    // 发过的帖；一条都没有时也允许生成（第一帖），上下文用占位说明。
+    const isChannel = opts?.channel === true;
+    if (recent.length === 0 && !isChannel) return null;
+    const current = recent.at(-1);
+    const contextStr = current
+      ? slimContextForAI(recent.slice(0, -1), current, botUid)
+      : '（频道里还没有你发过的帖子，这是第一条。）';
     const systemPrompt = buildSystemPrompt(undefined, chatId);
 
     // P2-A: 记忆驱动 — 搜索 Qdrant 相关记忆
@@ -109,17 +115,20 @@ export async function generatePersonaProactiveText(
         { role: 'system', content: systemPrompt },
         {
           role: 'user',
-          content:
-            `[群聊上下文]\n${contextStr}\n\n${memoryBlock}${rssBlock}${intentBlock}\n` +
-            `没人在等你说话——这是你自己想不想开口的问题。不想说就输出 {"action":"silent"}。` +
-            `要说的话最多 1 条短消息（不超过40字），自然随意,像真群友冒出来的一句。输出 JSON。`,
+          content: isChannel
+            ? `[广播频道·你之前发过的帖子]\n${contextStr}\n\n${memoryBlock}${rssBlock}${intentBlock}\n` +
+              `没人在等你说话——这是你自己想不想发帖的问题。不想发就输出 {"action":"silent"}。` +
+              `要发的话最多 1 条，能独立成帖、读完不需要上下文（不超过120字），不要 @ 人、不要假装在跟谁对话。输出 JSON。`
+            : `[群聊上下文]\n${contextStr}\n\n${memoryBlock}${rssBlock}${intentBlock}\n` +
+              `没人在等你说话——这是你自己想不想开口的问题。不想说就输出 {"action":"silent"}。` +
+              `要说的话最多 1 条短消息（不超过40字），自然随意,像真群友冒出来的一句。输出 JSON。`,
         },
       ],
       maxTokens: 200,
       temperature: 1.0,
     });
 
-    const parsed = parseReplyResponse(result.content, current.messageId);
+    const parsed = parseReplyResponse(result.content, current?.messageId ?? 0);
     if (parsed.some((p) => p.action === 'silent')) {
       logger.debug({ chatId }, 'Persona proactive: model declined (silent)');
       return null;

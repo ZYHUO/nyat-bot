@@ -4,8 +4,11 @@ import type { AICallResult } from '../../../src/ai/types.js';
 const state = vi.hoisted(() => ({
   provider: vi.fn(), acquire: vi.fn(), incr: vi.fn(), decr: vi.fn(), counter: vi.fn(),
   releases: [] as ReturnType<typeof vi.fn>[],
+  // AI_INFLIGHT_WAIT_MAX_SEC=0：本文件用 fake timers 且主题是租约准入本身；
+  // reply 链的在飞排队顺延（2026-11-17）会让「后端失败被挡下」的用例在假时钟下
+  // 干等真定时器，故在这里关掉顺延——被验的准入/计数断言一条不变。
   config: { AI_WORKLOAD_BUDGET_ENABLED: true, AI_MAX_INFLIGHT_PER_MODEL: 2,
-    AI_MAX_BACKGROUND_INFLIGHT_PER_MODEL: 1, HEDGE_DELAY_MS: 0 },
+    AI_MAX_BACKGROUND_INFLIGHT_PER_MODEL: 1, HEDGE_DELAY_MS: 0, AI_INFLIGHT_WAIT_MAX_SEC: 0 },
   usage: { label: 'primary', backups: [] as string[], timeout: 60_000 },
   labelTimeout: undefined as number | undefined,
 }));

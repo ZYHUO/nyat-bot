@@ -93,7 +93,7 @@ it('keeps assignment workers scoped and explains previews without fabricating QQ
   for (const method of ['telegram.react', 'telegram.sendVoice', 'runtime.scheduleSelfWake', 'goals.add', 'meta.request', 'chats.previewAssignment']) expect(methods).not.toContain(method);
   const prompt = buildCodeActSystemPrompt('', ['chats.previewAssignment', 'chats.assignmentStatus']);
   expect(prompt).toContain('不会授权或发送');
-  expect(prompt).toContain('亲自提交');
+  expect(prompt).toContain('亲自发出');
   expect(prompt).toContain('不说明 QQ 群里没有发言权限');
   expect(prompt).toContain('回复、等待或略过');
   for (const method of prompt.match(methodPattern) ?? []) expect(['chats.previewAssignment', 'chats.assignmentStatus']).toContain(method);

@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "manifest": {
+    "schemaVersion": 1,
+    "id": "skill-httpbin-echo",
+    "name": "HTTPBIN ECHO",
+    "version": "1.0.0",
+    "description": "A small data-only skill example that POSTs a string to httpbin and returns the JSON response.",
+    "author": "NyatBot examples",
+    "permissions": [
+      "skill"
+    ],
+    "skills": [
+      {
+        "name": "HTTPBIN_ECHO",
+        "description": "Echo a short string through an HTTPS JSON endpoint. Useful for testing skill installation and tool execution.",
+        "parameters": {
+          "text": {
+            "type": "string",
+            "description": "Text to echo",
+            "required": true
+          }
+        },
+        "trusted": false,
+        "execute": {
+          "type": "http",
+          "url": "https://httpbin.org/post",
+          "method": "POST",
+          "body": {
+            "text": "{{text}}"
+          }
+        }
+      }
+    ],
+    "mcpServers": []
+  }
+}

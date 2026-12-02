@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="提交 NyatBot 插件 JSON 文件，进行确定性校验、AI 审核和所有者批准。">
+  <title>提交插件 — NyatBot 市场</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="shared.js" defer></script>
+  <script src="submit.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳转到主要内容</a>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" href="/market/" aria-label="NyatBot 插件市场首页">
+        <span class="brand-mark" aria-hidden="true">N/</span>
+        <span class="brand-name">nyatbot <span class="brand-slash">/</span> 市场</span>
+      </a>
+      <nav class="site-nav" aria-label="市场导航">
+        <a class="nav-link" href="/market/">浏览</a>
+        <a class="nav-link is-active" href="submit.html" aria-current="page">提交</a>
+        <a class="nav-link" href="admin.html">管理</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-content" class="shell page-main">
+    <section class="page-intro" aria-labelledby="page-title">
+      <div><p class="eyebrow">社区提交</p><h1 id="page-title">提交插件</h1><p class="page-lede">上传一个插件 JSON 包。每个提交都必须经过审核，才能显示在目录中。</p></div>
+    </section>
+    <div class="submit-layout">
+      <div class="submit-main">
+        <form id="submission-form" novalidate>
+          <div class="form-card">
+            <div id="dropzone" class="dropzone">
+              <svg class="upload-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4"></path><path d="m7 9 5-5 5 5"></path><path d="M5 15v4h14v-4"></path></svg>
+              <h2>选择插件包</h2>
+              <p>将 <code>.json</code> 文件拖放到此处，或从你的设备中选择一个文件。</p>
+              <button id="choose-file" class="button button--secondary" type="button">选择 JSON 文件</button>
+              <input id="plugin-file" class="visually-hidden" type="file" accept=".json,application/json" aria-label="插件 JSON 文件" tabindex="-1">
+            </div>
+            <div id="selected-file" class="selected-file" hidden>
+              <div class="file-symbol" aria-hidden="true">{ }</div>
+              <div class="file-copy"><strong id="selected-file-name"></strong><span id="selected-file-meta"></span></div>
+              <button id="remove-file" class="icon-button" type="button" aria-label="移除所选文件">×</button>
+            </div>
+            <div class="field submitter-field">
+              <label for="submitter">提交者名称 <span class="optional">可选</span></label>
+              <input id="submitter" type="text" placeholder="显示给审核者的名称或用户名" autocomplete="nickname">
+            </div>
+            <div id="submission-form-error" class="notice notice--danger" role="alert" hidden><p id="submission-form-error-text"></p></div>
+            <div class="form-actions">
+              <p>提交不会发布插件，必须经过所有者批准。</p>
+              <button id="submit-submission" class="button button--primary" type="submit" disabled>提交审核</button>
+            </div>
+          </div>
+        </form>
+        <section id="submission-status" class="status-card" aria-live="polite" hidden>
+          <div class="status-card-header">
+            <div><p class="eyebrow">提交回执</p><h2 id="submission-status-title">已收到提交</h2></div>
+            <span id="submission-status-badge" class="badge">正在检查状态</span>
+          </div>
+          <p id="submission-status-text" class="status-explanation"></p>
+          <div class="receipt-meta"><span>ID <code id="submission-id"></code></span><span id="submission-plugin" class="receipt-plugin"></span></div>
+          <ol class="review-timeline" aria-label="审核进度">
+            <li data-step="received" class="review-step is-done"><span class="step-marker" aria-hidden="true"></span><div><strong>已收到文件</strong><p>你的 JSON 包已进入审核队列。</p></div></li>
+            <li data-step="review" class="review-step"><span class="step-marker" aria-hidden="true"></span><div><strong>确定性校验 + AI 审核</strong><p>将检查结构、权限、包安全性及风险。</p></div></li>
+            <li data-step="owner" class="review-step is-blocked"><span class="step-marker" aria-hidden="true"></span><div><strong>所有者批准</strong><p>由所有者做出最终发布决定。</p></div></li>
+          </ol>
+          <div class="status-feedback">
+            <p id="submission-ai-decision" class="decision-line" hidden></p>
+            <div id="submission-ai-summary" class="feedback-block" hidden><h3>AI 审核摘要</h3><p id="submission-ai-summary-text"></p></div>
+            <div id="submission-owner-note" class="feedback-block" hidden><h3>所有者备注</h3><p id="submission-owner-note-text"></p></div>
+          </div>
+          <div id="submission-poll-warning" class="notice notice--warning" role="status" hidden>
+            <p id="submission-poll-warning-text"></p><button id="submission-poll-retry" class="button button--secondary button--small" type="button">立即检查</button>
+          </div>
+          <div class="status-card-footer">
+            <p id="submission-status-updated" class="status-updated">正在检查状态…</p>
+            <button id="submit-another" class="button button--quiet" type="button" hidden>提交另一个文件</button>
+          </div>
+        </section>
+      </div>
+      <aside class="submit-sidebar" aria-label="提交指南">
+        <section class="side-card">
+          <p class="eyebrow">审核流程</p><h2>后续步骤</h2>
+          <ol class="numbered-list">
+            <li><span>01</span><div><strong>确定性校验</strong><p>在不使用 AI 的情况下，检查包结构、ID、权限和包规则。</p></div></li>
+            <li><span>02</span><div><strong>AI 风险评估</strong><p>评估包是否存在高风险能力、不安全端点或不明确行为。</p></div></li>
+            <li><span>03</span><div><strong>所有者批准</strong><p>所有者审核结果，并批准或拒绝发布。</p></div></li>
+          </ol>
+        </section>
+        <section class="side-card side-card--quiet">
+          <h2>提交前</h2>
+          <ul class="check-list">
+            <li>插件 ID 请使用小写的短横线命名格式。</li>
+            <li>至少包含一个 Skill 或 MCP 服务器。</li>
+            <li>确保权限与包所提供的能力一致。</li>
+            <li>使用 HTTPS 端点，并声明所需的环境变量。</li>
+          </ul>
+          <p class="section-help">插件只能是纯数据的 JSON 包，不接受脚本和压缩包。</p>
+        </section>
+      </aside>
+    </div>
+  </main>
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="false"></div>
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <p>NyatBot 插件市场</p>
+      <p>审核状态可通过提交 ID 公开查询。管理操作需要所有者令牌。</p>
+    </div>
+  </footer>
+
+</body>
+</html>

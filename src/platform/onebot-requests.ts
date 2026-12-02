@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { parseQqRequestIntent } from './qq-natural.js';
 import type Database from 'better-sqlite3';
 import { getDb } from '../db/sqlite.js';
 import type { NormalizedMessage } from './types.js';
@@ -121,12 +122,9 @@ function preview(comment: string): string {
 }
 
 const HELP = `QQ 申请审核（仅主人私聊）
-/qqrequests 或 QQ申请：查看待审及未确认申请
-/qqrequests history 或 QQ申请 历史：查看最近处理记录
-/qqapprove 申请ID 或 QQ通过 申请ID
-/qqreject 申请ID [理由] 或 QQ拒绝 申请ID [理由]
-/qqhelp 或 QQ帮助
-不自动批准任何人；申请保留 24 小时审核窗口。结果未知或处理未确认时请在 QQ 客户端人工核对，不会自动重试。`;
+直接说“看一下待审核的 QQ 申请”或“看看 QQ 申请记录”。
+要处理某条申请，请说“通过申请 编号”或“拒绝申请 编号：理由”。
+不自动批准任何人。申请保留 24 小时；结果不确定时请在 QQ 客户端核对。`;
 
 export class OneBotRequestService {
   private readonly options: Readonly<OneBotRequestOptions>;
@@ -191,16 +189,17 @@ export class OneBotRequestService {
   async handleCommand(message: NormalizedMessage, context?: { signal: AbortSignal }): Promise<{ handled: boolean; reply?: string }> {
     const text = message.segments.filter(part => part.type === 'text').map(part => part.text).join('').trim();
     const match = /^(\/qqrequests|\/qqapprove|\/qqreject|\/qqhelp|QQ申请|QQ通过|QQ拒绝|QQ帮助)(?:\s+([\s\S]*))?$/i.exec(text);
-    if (!match) return { handled: false };
+    const intent = parseQqRequestIntent(text);
+    if (!intent && !match) return { handled: false };
     // Consume recognized commands from non-owners without leaking queue metadata to the model.
     if (!this.active() || !this.owner(message) || context?.signal.aborted || !this.fresh(message.timestampMs, Date.now())) {
       return { handled: true };
     }
-    if (message.segments.some(part => part.type !== 'text') || text.length > 600 || !message.ref.id || message.ref.id.length > 128) {
-      return { handled: true, reply: '请发送纯文本审核命令，拒绝理由最多 200 字。' };
+    if (message.authorityIneligible || message.segments.some(part => part.type !== 'text') || text.length > 600 || !message.ref.id || message.ref.id.length > 128) {
+      return { handled: true, reply: '请亲自发一条新的纯文本审核请求，拒绝理由最多 200 字。' };
     }
-    const command = match[1]!.toLowerCase();
-    const args = (match[2] ?? '').trim();
+    const command = intent?.command ?? match![1]!.toLowerCase();
+    const args = intent?.args ?? (match?.[2] ?? '').trim();
     if (command === '/qqhelp' || command === 'qq帮助') return { handled: true, reply: HELP };
     try {
       if (command === '/qqrequests' || command === 'qq申请') {

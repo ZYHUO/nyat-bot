@@ -371,6 +371,15 @@ function parseSingleReply(trimmed: string, fallbackMessageId: number): ParsedRep
     return { action: 'silent', replyContent: '', targetMessageId: fallbackMessageId };
   }
 
+  // The model attempted the reply contract, not plain text. Once parsing and
+  // salvage have failed, a field/colon without a body is not a user message.
+  const envelope = stripLeadingCodeFence(trimmed);
+  if (/^(?:\{|\[)/.test(envelope)
+    && /[{,]\s*(?:"reply_?content"|'reply_?content'|reply_?content)\s*(?::|$)/i.test(envelope)) {
+    logger.warn({ chars: trimmed.length }, 'Unusable reply envelope suppressed');
+    return { replyContent: '', targetMessageId: fallbackMessageId };
+  }
+
   // 4. Plain text fallback — treat entire response as reply content
   // 带 rawHead：这一处原来只有一个字符串，"为什么没解析成 reply JSON" 看不出来。
   // 2026-09-21 起统一：解析类失败必须带原始输出（distiller / dreaming / 四处 cron 之后

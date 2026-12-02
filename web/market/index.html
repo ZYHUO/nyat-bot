@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="浏览经过审核的 Skill 和 MCP 插件，安装到你自己的 NyatBot 实例。">
+  <title>插件市场 — NyatBot</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="shared.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳转到主要内容</a>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" href="/market/" aria-label="NyatBot 插件市场首页">
+        <span class="brand-mark" aria-hidden="true">N/</span>
+        <span class="brand-name">nyatbot <span class="brand-slash">/</span> 市场</span>
+      </a>
+      <nav class="site-nav" aria-label="市场导航">
+        <a class="nav-link is-active" href="/market/" aria-current="page">浏览</a>
+        <a class="nav-link" href="submit.html">提交</a>
+        <a class="nav-link" href="admin.html">管理</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-content" class="shell page-main">
+    <section class="page-intro" aria-labelledby="page-title">
+      <div>
+        <p class="eyebrow">NyatBot 扩展</p>
+        <h1 id="page-title">插件市场</h1>
+        <p class="page-lede">经过审核的 Skill 和 MCP 服务器，随时可安装到你自己的 NyatBot。</p>
+      </div>
+      <div class="catalog-assurance">
+        <span class="assurance-dot" aria-hidden="true"></span>
+        仅收录已批准的插件
+      </div>
+    </section>
+    <div class="catalog-layout">
+      <aside class="filter-rail" aria-label="目录筛选器">
+        <div class="filter-block">
+          <h2 class="rail-title">插件类型</h2>
+          <div class="kind-filter" role="group" aria-label="按插件类型筛选">
+            <button class="filter-button is-active" type="button" data-kind="all" aria-pressed="true">全部插件</button>
+            <button class="filter-button" type="button" data-kind="skill" aria-pressed="false">Skill</button>
+            <button class="filter-button" type="button" data-kind="mcp" aria-pressed="false">MCP 服务器</button>
+          </div>
+        </div>
+        <div class="rail-note">
+          <h2 class="rail-title">发布前</h2>
+          <ol class="rail-steps">
+            <li><span>01</span> 确定性校验</li>
+            <li><span>02</span> AI 风险评估</li>
+            <li><span>03</span> 所有者批准</li>
+          </ol>
+          <p>每个社区提交在显示于此之前，都必须通过这三项检查。</p>
+        </div>
+        <a class="text-link" href="submit.html">提交插件 <span aria-hidden="true">→</span></a>
+      </aside>
+      <section class="catalog-panel" aria-labelledby="catalog-heading">
+        <h2 id="catalog-heading" class="visually-hidden">已批准的插件</h2>
+        <div class="catalog-toolbar">
+          <form id="catalog-search" class="search-form" role="search">
+            <label class="visually-hidden" for="search-input">搜索插件</label>
+            <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"></circle><path d="m16 16 4 4"></path></svg>
+            <input id="search-input" type="search" placeholder="搜索插件、工具或作者" autocomplete="off" spellcheck="false">
+            <button id="clear-search" class="search-clear" type="button" aria-label="清除搜索" hidden>×</button>
+          </form>
+          <p id="result-meta" class="result-meta" aria-live="polite">正在加载插件…</p>
+        </div>
+        <div id="catalog-error" class="notice notice--danger error-panel" role="alert" hidden>
+          <div><strong>目录暂不可用</strong><p id="catalog-error-message"></p></div>
+          <button id="catalog-error-retry" class="button button--secondary button--small" type="button">重试</button>
+        </div>
+        <div id="catalog-skeletons" class="plugin-grid" aria-hidden="true">
+          <div class="plugin-card skeleton-card"><span class="skeleton skeleton--short"></span><span class="skeleton skeleton--title"></span><span class="skeleton"></span><span class="skeleton"></span><span class="skeleton skeleton--footer"></span></div>
+          <div class="plugin-card skeleton-card"><span class="skeleton skeleton--short"></span><span class="skeleton skeleton--title"></span><span class="skeleton"></span><span class="skeleton"></span><span class="skeleton skeleton--footer"></span></div>
+          <div class="plugin-card skeleton-card"><span class="skeleton skeleton--short"></span><span class="skeleton skeleton--title"></span><span class="skeleton"></span><span class="skeleton"></span><span class="skeleton skeleton--footer"></span></div>
+          <div class="plugin-card skeleton-card"><span class="skeleton skeleton--short"></span><span class="skeleton skeleton--title"></span><span class="skeleton"></span><span class="skeleton"></span><span class="skeleton skeleton--footer"></span></div>
+          <div class="plugin-card skeleton-card"><span class="skeleton skeleton--short"></span><span class="skeleton skeleton--title"></span><span class="skeleton"></span><span class="skeleton"></span><span class="skeleton skeleton--footer"></span></div>
+          <div class="plugin-card skeleton-card"><span class="skeleton skeleton--short"></span><span class="skeleton skeleton--title"></span><span class="skeleton"></span><span class="skeleton"></span><span class="skeleton skeleton--footer"></span></div>
+        </div>
+        <div id="plugin-grid" class="plugin-grid" hidden></div>
+        <div id="catalog-empty" class="empty-state" hidden>
+          <span class="empty-mark" aria-hidden="true">N/</span>
+          <h3 id="catalog-empty-title">没有匹配的插件</h3>
+          <p id="catalog-empty-body">请尝试其他搜索词，或清除插件类型筛选条件。</p>
+          <button id="catalog-empty-reset" class="button button--secondary" type="button">清除筛选条件</button>
+        </div>
+        <div id="load-more-wrap" class="load-more-wrap" hidden>
+          <button id="load-more" class="button button--secondary" type="button">加载更多</button>
+        </div>
+      </section>
+    </div>
+  </main>
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="false"></div>
+  <dialog id="detail-dialog" class="dialog dialog--wide" aria-labelledby="detail-title">
+    <div class="dialog-header">
+      <div class="dialog-heading">
+        <p class="eyebrow">插件详情</p>
+        <h2 id="detail-title">插件详情</h2>
+        <div id="detail-badges" class="badge-row"></div>
+      </div>
+      <button class="icon-button" type="button" data-close-dialog aria-label="关闭插件详情">×</button>
+    </div>
+    <div class="dialog-body">
+      <div id="detail-loading" class="dialog-state"><span class="spinner" aria-hidden="true"></span><p>正在加载插件详情…</p></div>
+      <div id="detail-error" class="dialog-state notice notice--danger" role="alert" hidden>
+        <p id="detail-error-text"></p>
+        <button id="detail-retry" class="button button--secondary button--small" type="button">重试</button>
+      </div>
+      <div id="detail-content" hidden>
+        <p id="detail-description" class="detail-description"></p>
+        <section id="detail-ai-summary" class="detail-callout" hidden><h3>审核摘要</h3><p id="detail-ai-summary-text"></p></section>
+        <dl id="detail-facts" class="fact-grid"></dl>
+        <section id="detail-env" class="detail-section" hidden>
+          <h3>所需环境变量</h3>
+          <p class="section-help">请仅在你自己的 NyatBot 配置中授予此插件所需的变量。</p>
+          <div id="detail-env-list" class="env-list"></div>
+        </section>
+        <section class="detail-section"><h3>包完整性</h3><p class="section-help">SHA-256 在审核后记录。</p><code id="detail-sha" class="hash-value"></code></section>
+      </div>
+    </div>
+    <div class="dialog-footer">
+      <button class="button button--quiet" type="button" data-close-dialog>关闭</button>
+      <button id="detail-install" class="button button--primary" type="button" disabled>安装</button>
+    </div>
+  </dialog>
+  <dialog id="install-dialog" class="dialog" aria-labelledby="install-title">
+    <div class="dialog-header">
+      <div class="dialog-heading"><p class="eyebrow">安装到你的 NyatBot</p><h2 id="install-title">安装插件</h2></div>
+      <button class="icon-button" type="button" data-close-dialog aria-label="关闭安装说明">×</button>
+    </div>
+    <div class="dialog-body">
+      <div id="install-loading" class="dialog-state"><span class="spinner" aria-hidden="true"></span><p>正在准备安装说明…</p></div>
+      <div id="install-error" class="dialog-state notice notice--danger" role="alert" hidden>
+        <p id="install-error-text"></p><button id="install-retry" class="button button--secondary button--small" type="button">重试</button>
+      </div>
+      <div id="install-content" hidden>
+        <div class="notice notice--neutral install-notice">
+          <strong>这将安装到你自己的实例。</strong>
+          <p>在私人的所有者/管理员聊天中，将 prompt 发送给你的 NyatBot。市场无法为你安装任何插件。</p>
+        </div>
+        <div class="field"><label for="install-prompt">自然语言 prompt</label><textarea id="install-prompt" class="prompt-box" rows="7" readonly spellcheck="false"></textarea></div>
+        <div class="install-actions">
+          <button id="copy-prompt" class="button button--primary" type="button">复制 prompt</button>
+          <a id="telegram-link" class="button button--secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>打开 Telegram</a>
+        </div>
+        <p id="telegram-unavailable" class="section-help" hidden>未配置 Telegram 深层链接，请复制 prompt。</p>
+        <details class="qq-details">
+          <summary>QQ 安装 prompt</summary>
+          <div class="field"><label for="qq-prompt">将此发送到你自己的 QQ NyatBot</label><textarea id="qq-prompt" class="prompt-box" rows="6" readonly spellcheck="false"></textarea></div>
+          <button id="copy-qq" class="button button--secondary" type="button">复制 QQ prompt</button>
+        </details>
+      </div>
+    </div>
+    <div class="dialog-footer"><button class="button button--quiet" type="button" data-close-dialog>关闭</button></div>
+  </dialog>
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <p>NyatBot 插件市场</p>
+      <p>安装 prompt 会在你自己的机器人实例中运行。本网站无法为你安装插件。</p>
+    </div>
+  </footer>
+
+</body>
+</html>

@@ -26,10 +26,30 @@ DREAM_JOURNAL_HOOK_SLEEP=true              # 作息起床/入睡边沿也试写�
 DREAM_JOURNAL_CHAT_ID=3954993432       # → -1003954993432 频道
 DREAM_JOURNAL_DM=false
 DREAM_JOURNAL_USAGE=reply
+DREAM_JOURNAL_PUBLISH_CHANNEL=false    # 开时每个日记时段写完后把该段发到上面的频道
 ```
+
+日记发到频道有两条不同的路，别混：`DREAM_JOURNAL_PUBLISH_CHANNEL` 是**确定性发布**——日记时段只要写出一段，就固定把这一段发到 `DREAM_JOURNAL_CHAT_ID` 的频道，不经模型临场决定（发送成功后会记一笔频道发帖账，让下面的自主发言门禁感知刚发过；但门禁不会否决日记本身）。`CHANNEL_CHAT_ENABLED` 则是**自主发言**——频道进入 unified tick 的世界状态，bot 自己决定要不要去说、说什么，与日记无关。只想让日记固定出现在频道，开前者即可。
 
 日记：模型返回 `WRITE`/`SKIP`；一天可多段 append；不设条数上限。优先早上/睡前（cron 保底写 + sleep 边沿 Attention 提醒 Meta）。  
 Meta 可用 `journal.tryWrite({slot})` / `journal.recent()`；`diary:*` Attention 禁止为此 dispatch。
+
+## 频道当群聊（channel-as-chat）
+
+日记频道不只是日记的出口。开 `CHANNEL_CHAT_ENABLED` 后，同一个频道（仍由 `DREAM_JOURNAL_CHAT_ID` 决定，不另配第二个 id）会作为一个特殊「群」进入 unified tick 的世界状态：bot 可以像在群里一样自己决定去频道说话，但它明确知道那是广播频道，不是群聊。
+
+```bash
+CHANNEL_CHAT_ENABLED=false          # 默认关；关时频道永不成为 tick 目标
+CHANNEL_CHAT_DAILY_MAX=3            # 每日主动发帖上限（上海日界）
+CHANNEL_CHAT_MIN_INTERVAL_SEC=14400 # 两次发帖最小间隔（默认 4h）
+```
+
+行为边界：
+
+- 频道没有成员消息流入，群聊的资格判断（有人活动、冷场时长）对它不适用；目标资格只来自这组配置。上下文是它自己以前发过的帖，加上它自己的 mood / digest / 日记，不借任何群的聊天记录。
+- 决策与生成仍走既有链路（unified tick 决策 → 人格化写手），写手收到的指令明确标注广播频道：内容必须独立成帖、不 @ 人、不回复某条消息、不用群聊口吻；模型仍可选择安静。
+- 门禁独立且更严：宿主在发送前强制查每日上限与最小间隔（状态在 Redis 的 channel_chat 键组里，发送成功后才记账），另有主动发言协调、奖励门与沟壁闸照常生效。
+- `chats.find` 的主人目录里频道以 chatKind=channel 单独列出，与群分开；频道里没有「回复」这回事，bot 不会去频道里接任何人的话。
 
 重启：`npm run build && sudo systemctl restart xxb-ts`
 

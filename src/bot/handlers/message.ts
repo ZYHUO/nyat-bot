@@ -44,6 +44,7 @@ import { trackIngressTask } from '../../ingress/background.js';
 import { observePendingIntent, pendingIntentForEvent, pendingIntentEnabled, inspectPendingIntent, pendingInputControl } from '../../meta/pending-intent.js';
 import { tryHandleUpdateCommand } from '../../admin/update-requests.js';
 import { tryHandleJournalConfigCommand } from '../../admin/business-config.js';
+import { tryHandlePluginCommand } from '../../admin/plugin-commands.js';
 import { isTelegramHeartBatchChat } from '../../meta/flags.js';
 import { enqueueTelegramHeartBatch, interruptTelegramHeartBatch } from '../../meta/telegram-heart-batch.js';
 import { processTelegramHeartBatch } from '../../meta/telegram-heart-processor.js';
@@ -106,7 +107,7 @@ export async function ingestChatUpdate(update: Update): Promise<void> {
   }
 
   // Deterministic owner commands precede both Meta and legacy model routing.
-  if (await tryHandleUpdateCommand(update) || await tryHandleJournalConfigCommand(update)) return;
+  if (await tryHandleUpdateCommand(update) || await tryHandleJournalConfigCommand(update) || await tryHandlePluginCommand(update)) return;
 
   if (pendingIntentEnabled() && isMetaSubagentChat(chatId)) {
     const input = formatMessage(hostUpdate);
@@ -285,6 +286,16 @@ export async function ingestChatUpdate(update: Update): Promise<void> {
         }
 
         runMetaBookkeepingHooks(chatId, fm);
+        if (qqGroup && isDirect && !fm.isBot && !fm.isAnonymous && !isEdit && !fm.isForwarded) {
+          const text = fm.textContent.replace(/^@\S+\s+/u, '').trim();
+          const rule = /^(?:请)?(?:别|不要|先别)回复我(?:了)?[。！!]?$/u.test(text) ? 'self_mute_request'
+            : /^(?:请)?(?:恢复回复我|可以回复我了)[。！!]?$/u.test(text) ? 'self_unmute_request' : null;
+          if (rule) {
+            const { tryMuteCommandIntercepts } = await import('../../pipeline/stages/intercepts.js');
+            if (await tryMuteCommandIntercepts(chatId, fm, { rule } as Parameters<typeof tryMuteCommandIntercepts>[2])) return 'done';
+          }
+        }
+
 
         // A directly addressed stop must reach the durable grant revocation
         // before mute, pending-input holds, sleeping or a queued Heart batch.

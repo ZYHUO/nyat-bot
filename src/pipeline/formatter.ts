@@ -89,6 +89,8 @@ interface TgMessage {
   forward_sender_name?: string;
   forward_from_chat?: { id: number; title?: string; type: string };
   forward_date?: number;
+  forward_origin?: unknown;
+  is_automatic_forward?: boolean;
   reply_markup?: {
     inline_keyboard?: Array<Array<{ text: string; callback_data?: string; url?: string; switch_inline_query?: string }>>;
   };
@@ -155,7 +157,8 @@ export function formatMessage(update: UpdateLike): FormattedMessage | null {
   // 必须有发送者（普通用户 或 sender_chat，匿名管理员/频道）
   if (!from && !senderChat) return null;
 
-  const isForwarded = !!(msg.forward_from ?? msg.forward_sender_name ?? msg.forward_from_chat ?? msg.forward_date);
+  const isForwarded = msg.is_automatic_forward === true
+    || !!(msg.forward_origin ?? msg.forward_from ?? msg.forward_sender_name ?? msg.forward_from_chat ?? msg.forward_date);
 
   // 匿名管理员：from 是 GroupAnonymousBot (id: 1087968824)，sender_chat 是真实群
   // 频道消息：from 为空，sender_chat 是频道

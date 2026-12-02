@@ -9,7 +9,7 @@ export interface LlmResultEvent {
   usage: string;       // caller purpose: reply / judge / vision / ...
   label: string;       // which provider attempt this was
   model: string;
-  outcome: 'ok' | 'error';
+  outcome: 'ok' | 'error' | 'discarded';
   latencyMs: number;
   promptTokens: number;
   completionTokens: number;
@@ -69,13 +69,13 @@ export function cacheObservation(event: LlmResultEvent): {
 }
 
 /** Emit a successful LLM result. Metrics must NEVER break a call → fully guarded. */
-export function emitLlmResult(usage: string, r: AICallResult, chatId?: number): void {
+export function emitLlmResult(usage: string, r: AICallResult, chatId?: number, outcome: 'ok' | 'discarded' = 'ok'): void {
   try {
     llmEvents.emit('result', {
       usage: metricDimension(usage),
       label: metricDimension(r.label),
       model: metricDimension(r.model),
-      outcome: 'ok',
+      outcome,
       latencyMs: r.latencyMs,
       promptTokens: validTokenCount(r.tokenUsage.prompt) ? r.tokenUsage.prompt : 0,
       completionTokens: validTokenCount(r.tokenUsage.completion) ? r.tokenUsage.completion : 0,

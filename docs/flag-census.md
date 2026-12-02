@@ -14,8 +14,8 @@
 
 | 段 | 文件 | 键数 | 布尔 | 来源启用 | 管什么 |
 |---|---|---|---|---|---|
-| `ai` | [`src/env-sections/ai.ts`](../src/env-sections/ai.ts) | 11 | 2 | 0 | TypeSafe System One (Jev) 结构化判断 + round 198 的每 model 在飞上限 |
-| `infra` | [`src/env-sections/infra.ts`](../src/env-sections/infra.ts) | 103 | 28 | 5 | Telegram / Redis / SQLite / Qdrant / NyatDB / Server / 工具与密钥 / 跟踪 / 主人与身份 / 知识库 / 媒体开关 |
+| `ai` | [`src/env-sections/ai.ts`](../src/env-sections/ai.ts) | 12 | 2 | 0 | TypeSafe System One (Jev) 结构化判断 + round 198 的每 model 在飞上限 |
+| `infra` | [`src/env-sections/infra.ts`](../src/env-sections/infra.ts) | 112 | 30 | 5 | Telegram / Redis / SQLite / Qdrant / NyatDB / Server / 工具与密钥 / 跟踪 / 主人与身份 / 知识库 / 媒体开关 |
 | `memory` | [`src/env-sections/memory.ts`](../src/env-sections/memory.ts) | 37 | 19 | 1 | 主动参与、DM↔群记忆连结、长期记忆嵌入与相关性、CodeAct 长期记忆注入 |
 | `timing` | [`src/env-sections/timing.ts`](../src/env-sections/timing.ts) | 37 | 23 | 3 | Timing Gate（去抖 + 状态机 + LLM gate + talk-value + continuation） |
 | `judge` | [`src/env-sections/judge.ts`](../src/env-sections/judge.ts) | 24 | 3 | 0 | 定型判断基座 + 深度反思 |
@@ -24,7 +24,7 @@
 | `self` | [`src/env-sections/self.ts`](../src/env-sections/self.ts) | 28 | 12 | 0 | 好奇心目标、自我模型、统一唤醒循环、StepFun 配额消费引擎、Mundo 难题攻坚 |
 | `turn` | [`src/env-sections/turn.ts`](../src/env-sections/turn.ts) | 33 | 20 | 3 | Turn Actor + Agentic planner + 中期记忆 |
 | `meta` | [`src/env-sections/meta.ts`](../src/env-sections/meta.ts) | 61 | 23 | 3 | Meta + Subagent 编排层 |
-| `features` | [`src/env-sections/features.ts`](../src/env-sections/features.ts) | 61 | 25 | 9 | StepFun 全网搜索、反广告行为气压、Silence Alert、Computer-use sandbox、Learner |
+| `features` | [`src/env-sections/features.ts`](../src/env-sections/features.ts) | 66 | 28 | 9 | StepFun 全网搜索、反广告行为气压、Silence Alert、Computer-use sandbox、Learner |
 | `social` | [`src/env-sections/social.ts`](../src/env-sections/social.ts) | 57 | 27 | 12 | 主动搭话、RSS 监控、天气感知、其他 bot 命令学习、Multi-Agent 协调 |
 | `life` | [`src/env-sections/life.ts`](../src/env-sections/life.ts) | 41 | 16 | 0 | 硬作息门、DM 好感私聊、上学日程、心情漂移、自我叙事、NyatOS 影子、发言额度、关系叙事、TTS |
 
@@ -32,15 +32,15 @@
 
 | | |
 |---|---|
-| total_keys | 564 |
-| bool_flags | 241 |
+| total_keys | 579 |
+| bool_flags | 246 |
 | on_in_source | 41 |
-| set_in_source | 107 |
+| set_in_source | 122 |
 | dead_no_reader | 6 |
 | dead_and_on | 0 |
 | phantom_only_in_tests | 1 |
 
-**241 个布尔旗标里，来源文件与 schema 默认值合计启用 41 个。** 这是可重复生成的静态清单，不能证明运行中的服务已启用这些功能。
+**246 个布尔旗标里，来源文件与 schema 默认值合计启用 41 个。** 这是可重复生成的静态清单，不能证明运行中的服务已启用这些功能。
 
 `readers` 列 = src/ 里 `env().<FLAG>` 出现的文件。`解构` 列 = 只在那里以 `const { FLAG } = env()` 之类形式出现的位置。**空 = 没人读**（要么是给脚本/外部进程读的 `process.env` 旗标，要么是死旗标）。
 
@@ -109,7 +109,7 @@
 | turn | `TURN_MULTI_ANCHOR_ENABLED` | true | None | 多锚点:burst 按"发送者"分组,每组各自 judge→reply(flat 群里"线程"≈"人")。 治"只回最后一条→像回错人":每人各自回,reply_to 自然指向那个人。单人 burst(groups.size===1)走原单锚点逻辑,零回归。 | pipeline/turn/actor.ts |
 | turn | `TURN_WAIT_PER_PERSON` | true | None | per-person WAIT 抑制:wait 只抑制触发者集合(waitTriggerUids)的后续,别人 照常进多锚点 judge。心流 wait 本意就是"等TA说完",抑制整群是过度抑制。 同回合多人触发 wait → 都进集合,都被抑制(L1)。 | pipeline/turn/actor.ts |
 
-## 关着的布尔旗标（200 个）
+## 关着的布尔旗标（205 个）
 
 | 段 | flag | 默认 | 来源值 | 是什么（注释摘要） |
 |---|---|---|---|---|
@@ -156,11 +156,14 @@
 | features | `ANTIAD_ENABLED` | false | — | ── 反广告 · 行为气压（Ad Pressure）───────────────────────────── 不是规则引擎：不做内容关键词匹配。宿主只测量"谁在以机器的方式刷屏" （burst / echo / repeat / spread 四个行为信号，合成有界标量 adP）， 模型在 Fra |
 | features | `ANTIAD_KICK_ENABLED` | false | — |  |
 | features | `BUSINESS_CONFIG_ENABLED` | false | false | Owner-reviewed typed business settings are opt-in; empty rollout list denies all. |
+| features | `CHANNEL_CHAT_ENABLED` | false | false | ── 频道当群聊（channel-as-chat）── 把日记频道（DREAM_JOURNAL_CHAT_ID 规范化后的 id，不另配第二个频道 id）纳入 unified tick 的主动发言目标集合：bot 知道那是广播频道而非群聊，发言自成 一体、不 @ 人不回复，且走比群聊严得多的独立门禁 |
 | features | `CODEACT_LINUXSB_ENABLED` | false | — |  |
 | features | `CODEACT_PIXIV_ENABLED` | false | — | Subagent host pixiv/linux.sb 只读工具。默认关，按灰度开。 |
 | features | `CODEACT_WEB_FETCH_TO_FILE_ENABLED` | false | — | web.fetchToFile(url, path)：宿主侧（SSRF 守卫全沿用）抓取文本类资源并写进沙盒目录。 沙盒本身仍无网络（bwrap --unshare-all，有意为之）。默认关；见 sandbox/fetch-to-file.ts。 |
 | features | `DREAM_JOURNAL_DM` | false | — | 写完是否私聊推送给主人(MASTER_UID)。 |
 | features | `DREAM_JOURNAL_ENABLED` | false | — | 日记 dream-journal(独立 flag,可不启 Meta 单独开)。 |
+| features | `DREAM_JOURNAL_GROUP_TOPICS` | false | false | Background diary may choose anonymous themes from eligible active groups. |
+| features | `DREAM_JOURNAL_PUBLISH_CHANNEL` | false | false | 写完日记后是否把该段发到 DREAM_JOURNAL_CHAT_ID 配置的频道。开时每个日记 时段写完本地文件后，把这一段确定性地发往频道——这是主人配置的发布路径， 与 business-config 的 publishToSource 隐私规则（日记只发回来源会话）是两条 独立的路，互不影响。 |
 | features | `EXPRESSION_INJECT_ENABLED` | false | false |  |
 | features | `JARGON_QUERY_ENABLED` | false | false |  |
 | features | `LEARNER_ENABLED` | false | false | ── Learner (Expression + Jargon, Stage D) ── |
@@ -188,6 +191,8 @@
 | infra | `ONEBOT_MEDIA_ENABLED` | false | false |  |
 | infra | `OUTCOME_TRACKING_ENABLED` | false | false | Tracking |
 | infra | `PDF_VISION_ENABLED` | false | — | PDF 识别:同理默认关。当前 vision 路由实际落到 GPT(sub2gpt54mini), 读不了 PDF base64,这通调用必败。gemini/PDF-capable vision 恢复后置 true。 |
+| infra | `PLUGIN_MARKETPLACE_ENABLED` | false | false | Public catalog is independent from local plugin administration. Submissions are published only after deterministic + AI review and owner approval. |
+| infra | `PLUGIN_SYSTEM_ENABLED` | false | false | Plugin market is opt-in. Installed bundles are data-only JSON under PLUGIN_STATE_DIR. |
 | infra | `QQ_ASSIGNMENTS_ENABLED` | false | false | Explicit owner-confirmed group work is off until its migration and rollout are reviewed. |
 | infra | `READINESS_ENABLED` | false | false | Host-level observation (no chat action); opt in when using the A/B controller. |
 | infra | `UPDATE_REQUESTS_ENABLED` | false | false | Opt-in host mailbox; only the independent controller may activate a release. |
@@ -314,10 +319,11 @@
 | turn | `TURN_UNANSWERED_REVISIT_ENABLED` | false | — | G7: 回访最近未回应的消息（注入 ≤2 条候选目标）。 |
 | turn | `TURN_WAIT_RESUME_ENABLED` | false | — | G5: wait 到期后带锚点重入回复路径（而非只解除屏蔽）。 |
 
-## 非布尔参数（323 个）
+## 非布尔参数（333 个）
 
 | 段 | key | 默认 | 来源值 | 是什么（注释摘要） |
 |---|---|---|---|---|
+| ai | `AI_INFLIGHT_WAIT_MAX_SEC` | 20 | 20 | reply 链被在飞上限挡下时，最长排队等待（秒，允许小数方便测试）。 在飞挡下不是 provider 故障——占坑的请求跑完就放，所以回复链宁可排队 顺延几秒也不能把用户回复直接丢掉（见 src/ai/fallback.ts 的排队顺延） |
 | ai | `AI_MAX_BACKGROUND_INFLIGHT_PER_MODEL` | 1 | — |  |
 | ai | `AI_MAX_INFLIGHT_PER_MODEL` | 2 | — | round 198：**每个 model 的在飞上限**（并发限流的原子那一半）。  已验证的根因：1275 次 concurrent-limit 报错里，**178 次是「同一秒内同一个 label 被打多次」**。一条串行链不可能在同一 |
 | ai | `JEV_API_KEY` | '' | — | relay 的 bearer key。默认空；真值只在 .env。 |
@@ -357,6 +363,8 @@
 | core | `SOCIAL_ACT_SHADOW_CHAT_IDS` |  | — |  |
 | features | `ANTIAD_CHAT_IDS` | '' | — |  |
 | features | `BUSINESS_CONFIG_CHAT_IDS` | '' | — |  |
+| features | `CHANNEL_CHAT_DAILY_MAX` | 3 | 3 | 频道每日最多主动发帖数（上海日界）。 |
+| features | `CHANNEL_CHAT_MIN_INTERVAL_SEC` | 4 * 3600 | 14400 | 频道两次主动发帖的最小间隔（秒）。默认 4h，比群聊 2h 的 poke 间隔更严。 |
 | features | `CODEACT_BANNED_WORDS` |  | — | CodeAct 禁词(逗号分隔),出站文本命中则拒发并要求重写。 |
 | features | `DREAM_JOURNAL_CHAT_ID` | 0 | — | 日记发布频道/群 chatId。正数会规范成 -100{id}(超群/频道)；0=不发频道。 |
 | features | `DREAM_JOURNAL_CRON` | '0 23 * * *,0 15 * * *' | — | 一个或多个 cron(UTC,逗号分隔)。默认:23:00 UTC=北京07:00(早)、15:00 UTC=北京23:00(睡前)。 模型可 WRITE/SKIP；一天多段追加，无次数上限。也可用 sleep 边沿触发。 |
@@ -442,6 +450,13 @@
 | infra | `ONEBOT_RECONNECT_DELAY_MS` | 5000 | 5000 |  |
 | infra | `ONEBOT_WS_URL` | 'ws://127.0.0.1:3001/' | &lt;redacted&gt; |  |
 | infra | `PERSONA_DIR` |  | — | Persona override directory (per-user {uid}.md / .txt) |
+| infra | `PLUGIN_ADMIN_UIDS` | '' | — |  |
+| infra | `PLUGIN_MARKETPLACE_ADMIN_TOKEN` | '' | — |  |
+| infra | `PLUGIN_MARKETPLACE_PUBLIC_ORIGIN` |  | — |  |
+| infra | `PLUGIN_MARKETPLACE_SUBMIT_RATE_PER_HOUR` | 5 | 5 |  |
+| infra | `PLUGIN_MARKET_INDEX_URL` |  | — |  |
+| infra | `PLUGIN_MCP_ALLOWED_ENV` | '' | — | Only these validated env names may be referenced by MCP header placeholders. |
+| infra | `PLUGIN_STATE_DIR` | './data/plugins' | &lt;redacted&gt; |  |
 | infra | `PORT` | 3000 | 3000 | Server |
 | infra | `QDRANT_HOST` | '127.0.0.1' | — | Qdrant (vector memory) — zod-coerced; a non-numeric QDRANT_PORT now fails validation at startup instead of producing `po |
 | infra | `QDRANT_PORT` | 6333 | — |  |

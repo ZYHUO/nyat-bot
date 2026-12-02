@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   addMessage: vi.fn(), getRecent: vi.fn(), recordUser: vi.fn(), loop: vi.fn(),
   config: {
     ONEBOT_ENABLED: true, ONEBOT_ACCOUNT_ID: '42', ONEBOT_OWNER_ID: '99', ONEBOT_DISPLAY_NAME: '啾咪囝',
-    ONEBOT_ALLOWED_GROUP_IDS: '', ONEBOT_ALLOWED_USER_IDS: '', MASTER_UID: 99,
+    ONEBOT_ALLOWED_GROUP_IDS: '', ONEBOT_ALLOWED_USER_IDS: '', MASTER_UID: 99, PLUGIN_SYSTEM_ENABLED: true,
     META_SUBAGENT_ENABLED: true, META_SUBAGENT_CHAT_IDS: [] as number[], META_ACTIVATED_AT_SEC: 1,
     CODEACT_ISOLATION_ENABLED: true, META_L0_COALESCE_MS: 0, META_ATTENTION_TOP_N: 20,
     META_DEFER_ENABLED: false, HEART_ENABLED: false, META_HEART_ENABLED: false,
@@ -74,6 +74,7 @@ import { getBotIdentity } from '../../../src/bot/bot.js';
 import { detectDirectInteraction } from '../../../src/pipeline/timing/direct-interaction.js';
 import { formatMessage } from '../../../src/pipeline/formatter.js';
 import { _resetAttentionAccumulator } from '../../../src/meta/attention.js';
+import { tryHandlePluginCommand } from '../../../src/admin/plugin-commands.js';
 
 // Behavioral Redis fixture: SET NX/expiry, rate counters and Attention lists
 // actually retain state. Assertions observe persisted Attention, not call counts.
@@ -165,6 +166,23 @@ describe('real OneBot codec to shared Meta ingress', () => {
     expect(context.get(message.chat.id)).toHaveLength(1);
     expect(mocks.event).toHaveBeenCalledWith(expect.objectContaining({ platform: 'qq' }));
     expect(mocks.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('preserves QQ edit provenance so privileged plugin commands cannot mutate', async () => {
+    const normalized = normalize('private', 8, [{ type: 'text', data: { text: '安装插件 demo-plugin' } }], {
+      edited_at: Math.floor(Date.now() / 1000),
+    });
+    const update = oneBotToCoreUpdate(normalized);
+    expect(update.message).toBeUndefined();
+    expect(update.edited_message?.text).toBe('安装插件 demo-plugin');
+    const manager = {
+      searchMarket: vi.fn(), install: vi.fn(), uninstall: vi.fn(), setEnabled: vi.fn(), listInstalled: vi.fn(),
+    };
+    const handled = await tryHandlePluginCommand(update, {
+      manager, reload: vi.fn(), send: vi.fn(), isAdmin: () => true, now: () => Date.now(),
+    });
+    expect(handled).toBe(false); // edited updates are not fresh privileged commands
+    expect(manager.install).not.toHaveBeenCalled();
   });
 
   it('recognizes actual @bot entities after UTF-16 text and routes group L0 without legacy enqueue', async () => {

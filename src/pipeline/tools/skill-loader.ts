@@ -13,10 +13,15 @@ import { assertUrlSsrfSafe, fetchUrlPinned } from './ssrf.js';
 
 // ── Schema ────────────────────────────────────────
 
+export const parameterNameSchema = z.string().min(1).max(64)
+  .refine(name => !['__proto__', 'prototype', 'constructor'].includes(name), 'unsafe parameter name');
+
 const paramSchema = z.record(
+  parameterNameSchema,
   z.object({
     type: z.enum(['string', 'number', 'boolean']).default('string'),
     description: z.string().default(''),
+    required: z.boolean().default(true),
   }),
 );
 
@@ -96,7 +101,8 @@ function buildZodParams(params: ParamDef): z.ZodObject<Record<string, z.ZodTypeA
     if (def.type === 'number') field = z.number();
     else if (def.type === 'boolean') field = z.boolean();
     else field = z.string();
-    shape[key] = def.description ? field.describe(def.description) : field;
+    const described = def.description ? field.describe(def.description) : field;
+    shape[key] = def.required === false ? described.optional() : described;
   }
   return z.object(shape);
 }
@@ -152,7 +158,8 @@ async function executeHttp(
     statusCode = res.status;
     bodyText = await res.text();
   } else {
-    const res = await fetchUrlPinned(url, { method: exec.method, headers, body, signal: AbortSignal.timeout(30_000), timeoutMs: 30_000, maxBytes: 2 * 1024 * 1024 });
+    const res = await fetchUrlPinned(url, { method: exec.method, headers, body, signal: AbortSignal.timeout(30_000), timeoutMs: 30_000, maxBytes: 2 * 1024 * 1024, followRedirects: false });
+    if (res.truncated) throw new Error('Response exceeded size limit');
     statusCode = res.statusCode;
     bodyText = res.body;
   }
@@ -177,7 +184,7 @@ export interface LoadedSkillEntry {
   parameterSchema: ZodTypeAny;
 }
 
-function skillEntry(skill: SkillDef): LoadedSkillEntry {
+export function skillEntry(skill: SkillDef): LoadedSkillEntry {
   const parameterSchema = buildZodParams(skill.parameters);
   return {
     parameterSchema,
@@ -226,6 +233,10 @@ export async function loadSkills(skillsDir: string): Promise<Record<string, Load
       }
       if (skill.execute.type === 'script') {
         logger.warn({ name: skill.name }, 'Skill type "script" is disabled for security reasons, skipping');
+        continue;
+      }
+      if (skill.name.startsWith('MCP_')) {
+        logger.warn({ name: skill.name }, 'Skill name uses the reserved MCP_ namespace, skipping');
         continue;
       }
       if (BUILTIN_TOOLS.has(skill.name)) {

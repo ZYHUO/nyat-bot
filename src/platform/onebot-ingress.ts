@@ -1,4 +1,5 @@
 import type { Message, MessageEntity, Update } from 'grammy/types';
+import { isQqSlashCommand } from './qq-natural.js';
 import { createHash } from 'node:crypto';
 import { env } from '../env.js';
 import { getRedis } from '../db/redis.js';
@@ -93,14 +94,22 @@ export function oneBotToCoreUpdate(message: NormalizedMessage, recent: readonly 
   }
   if (!text.trim() && !reply) throw new PlatformBoundaryError('empty_message', 'QQ event has no usable content');
   if (text.length > 16000) throw new PlatformBoundaryError('message_too_large', 'QQ message exceeds the ingress limit');
-  const update: Update & UpdateLike = { update_id: mid, message: {
+  const edited = message.authorityIneligible === 'edited';
+  const coreMessage = {
     message_id: mid, date: Math.floor(message.timestampMs / 1000),
     chat: conversation.conversationKind === 'private'
       ? { id: chatId, type: 'private', first_name: message.senderName || conversation.id }
       : { id: chatId, type: 'group', title: `QQ ${conversation.id}` },
     from: { id: uid, is_bot: false, first_name: message.senderName || message.sender.id },
     text, entities, ...media, ...(reply ? { reply_to_message: reply } : {}),
-  } };
+    // Map trusted forwarding evidence without attempting to resolve the source sender.
+    ...(message.forwarded === true || message.authorityIneligible === 'forwarded'
+      ? { forward_origin: { type: 'hidden_user', date: Math.floor(message.timestampMs / 1000), sender_user_name: 'QQ 转发' } }
+      : {}),
+  } satisfies Message;
+  const update: Update & UpdateLike = edited
+    ? { update_id: mid, edited_message: { ...coreMessage, edit_date: Math.floor(message.timestampMs / 1000) } }
+    : { update_id: mid, message: coreMessage };
   update.__nyatEventIdentity = currentIngressIdentity() ?? createMessageEventIdentity({ ref: message.ref, occurredAt: message.timestampMs });
   return update;
 }
@@ -146,6 +155,10 @@ async function processOneBotMessage(message: NormalizedMessage, context: { signa
   // an event whose handler may already have performed external side effects.
   if (await getRedis().set(key, '1', 'EX', 86400, 'NX') !== 'OK') return;
   if (context.signal.aborted) return;
+  // QQ accepts ordinary language only, even on recovery; never pass a raw
+  // slash message into the shared Telegram-compatible dispatcher.
+  const rawText = message.segments.filter(part => part.type === 'text').map(part => part.text).join('');
+  if (isQqSlashCommand(rawText)) return;
   if (handleCommand && await handleCommand(message, context)) return;
   const segments = [];
   for (const segment of message.segments) {

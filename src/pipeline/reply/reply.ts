@@ -1,3 +1,4 @@
+import { isPlatformInternalId } from '../../platform/identity-store.js';
 // ────────────────────────────────────────
 // Reply Orchestrator — generate reply via AI
 // ────────────────────────────────────────
@@ -28,7 +29,7 @@ import { planReply } from '../planner/planner.js';
 import { runAgenticPlanner } from '../planner/agentic-loop.js';
 import { getMidTermBlock } from '../context/mid-term.js';
 import { env } from '../../env.js';
-import { detectCommandIntent } from '../nl-commands.js';
+import { detectCommandIntent, isCheckinRequest } from '../nl-commands.js';
 import { executeToolPlan, formatToolResultsForPrompt } from '../planner/executor.js';
 import { countTokens } from '../../ai/token-counter.js';
 import { logger } from '../../shared/logger.js';
@@ -329,7 +330,7 @@ export async function generateReply(
     knowledge = (knowledge ? knowledge + '\n\n' : '') + callOpts.memoryFindings;
   }
 
-  // 3.5 Checkin data injection — minimal real data, AI creates the rest
+  // 3.5 Check-in result: authoritative facts, model-owned wording and segmentation.
   // 频道/匿名身份不能签到（uid 是群/频道 ID，不是真实用户）
   let checkinData: string | undefined;
   const msgText = message.textContent || '';
@@ -342,7 +343,7 @@ export async function generateReply(
   // 没有 @bot 的「今天忘了打卡」也会真的执行签到副作用。精确斜杠命令不受此限制。
   const addressedForCommands = isDM(chatId) || callOpts?.isAddressed === true;
   const cmdIntent = addressedForCommands ? detectCommandIntent(msgText) : null;
-  const isCheckinMsg = /^\/checkin(?:@\w+)?$/i.test(msgText.trim()) || cmdIntent?.cmd === '/checkin';
+  const isCheckinMsg = isCheckinRequest(msgText, addressedForCommands);
   const isStatsMsg = /^\/stats(?:@\w+)?$/i.test(msgText.trim()) || cmdIntent?.cmd === '/stats';
   if (isCheckinMsg && message.isAnonymous) {
     // 匿名管理员/频道身份的 uid 是群/频道 ID，不是真实用户，无法签到。
@@ -352,19 +353,20 @@ export async function generateReply(
     try {
       const result = doCheckin(chatId, message.uid, message.username, message.fullName);
       let checkinStr = result.isNew
-        ? `[签到系统] 签到成功！连续${result.streak}天，累计${result.totalCheckins}次，今日第${result.rank}个。请自由发挥奖励、运势等有趣内容。`
+        ? `[签到系统] 签到成功！连续${result.streak}天，累计${result.totalCheckins}次，今日第${result.rank}个。实际奖励：${result.rewardCoins}喵币、${result.rewardExp}点经验。幸运数字${result.luckyNumber}，运势：${result.fortune}`
         : `[签到系统] 今天已经签过了！连续${result.streak}天，累计${result.totalCheckins}次，今日第${result.rank}个。提醒TA别重复签。`;
       if (result.milestone) {
-        checkinStr += `\n[里程碑] 连续签到达到${result.milestone}天！请给予特别庆祝和丰厚奖励！`;
+        checkinStr += `\n[里程碑] 连续签到达到${result.milestone}天！可以自然庆祝，但没有额外奖励，不要编造。`;
       }
       if (result.isNew && result.unlockedCard) {
         const c = result.unlockedCard;
-        checkinStr += `\n[猫娘卡] 今天还免费遇到了一只猫娘卡：${c.emoji}${c.star}「${c.name}」（${c.rarity}）${c.isNew ? '，是TA图鉴里的新卡！' : '（重复啦，可以拿去跟群友换）'}。请自然地把这只猫娘卡一起报给TA，可爱地提一句（别说"抽到"，是遇到/解锁），并提示可以 /cards 看图鉴。`;
+        checkinStr += `\n[猫娘卡] 今天还免费遇到了一只猫娘卡：${c.emoji}${c.star}「${c.name}」（${c.rarity}）${c.isNew ? '，是TA图鉴里的新卡！' : '（重复啦，可以拿去跟群友换）'}。请自然地把这只猫娘卡一起报给TA，可爱地提一句（别说"抽到"，是遇到/解锁），${isPlatformInternalId(chatId) ? '并提示可以直接说“看看我的图鉴”。' : '并提示可以 /cards 看图鉴。'}`;
       }
-      checkinData = checkinStr;
+      checkinData = checkinStr + '\n[回复要求] 用自己的口吻自然回复，不用固定模板。第一条先说清签到结果和连签；把本次实际有的奖励、运势、里程碑和卡片说完。数字和卡片以系统数据为准，不可编造。可以不拆，或拆成最多三条；如果拆分，在本次输出中给出全部段落，不要只发开头、表情或预告。';
       logger.debug({ chatId, uid: message.uid, isNew: result.isNew, streak: result.streak, milestone: result.milestone }, 'Checkin data injected');
     } catch (err) {
       logger.error({ err, chatId }, 'Checkin failed');
+      checkinData = '[签到系统] 本次签到写入失败。请如实告知稍后再试，不要声称成功或编造任何奖励。';
     }
   }
 

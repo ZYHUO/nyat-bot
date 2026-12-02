@@ -13,7 +13,7 @@ import { llmEvents, emitLlmResult } from '../../../src/ai/events.js';
 import type { AITokenUsage } from '../../../src/ai/types.js';
 import { initTokenLedger, flushTokenLedger, getTokenReport } from '../../../src/metrics/token-ledger.js';
 
-function emit(usage: string, label: string, prompt: number, completion: number, cached = 0, outcome: 'ok' | 'error' = 'ok'): void {
+function emit(usage: string, label: string, prompt: number, completion: number, cached = 0, outcome: 'ok' | 'error' | 'discarded' = 'ok'): void {
   llmEvents.emit('result', { usage, label, model: 'm', outcome, latencyMs: 1, promptTokens: prompt, completionTokens: completion, cachedTokens: cached });
 }
 
@@ -44,6 +44,12 @@ describe('token-ledger', () => {
     emit('reply', 'longcat', 9999, 9999, 0, 'error');
     const r = getTokenReport();
     expect(r.byLabel.find((x) => x.label === 'longcat')).toBeUndefined();
+  });
+
+  it('counts completed provider usage discarded by caller cancellation', () => {
+    emit('reply', 'cancelled-provider', 100, 20, 10, 'discarded');
+    const row = getTokenReport().byLabel.find(value => value.label === 'cancelled-provider');
+    expect(row).toMatchObject({ prompt: 100, completion: 20, cached: 10, total: 120 });
   });
 
   it('flush 后持久化(重读 DB 仍在)', () => {

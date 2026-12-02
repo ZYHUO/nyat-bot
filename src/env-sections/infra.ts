@@ -15,6 +15,7 @@
 
 import { z } from 'zod';
 import { booleanFromEnv } from './_shared.js';
+import { MCP_ENV_GRANT_PATTERN } from '../plugins/env-placeholder.js';
 
 export const infraSection = {
   // Telegram
@@ -132,6 +133,28 @@ export const infraSection = {
   //
   // 想放到别处就设这个变量；想全关就指向一个不存在的目录（loader 静默跳过）。
   SKILLS_DIR: z.string().default('./skills'),
+  // Plugin market is opt-in. Installed bundles are data-only JSON under PLUGIN_STATE_DIR.
+  PLUGIN_SYSTEM_ENABLED: booleanFromEnv.default(false),
+  PLUGIN_ADMIN_UIDS: z.string().default('').transform(value => value.split(',').map(item => Number(item.trim()))
+    .filter(id => Number.isSafeInteger(id) && id > 0)),
+  PLUGIN_MARKET_INDEX_URL: z.preprocess(value => value === '' ? undefined : value, z.string().url().refine(value => {
+    try { const parsed = new URL(value); return parsed.protocol === 'https:' && !parsed.username && !parsed.password; }
+    catch { return false; }
+  }, 'plugin market index must be HTTPS without embedded credentials').optional()),
+  // Only these validated env names may be referenced by MCP header placeholders.
+  PLUGIN_MCP_ALLOWED_ENV: z.string().default('').transform(value => value.split(',').map(item => item.trim())
+    .filter(item => MCP_ENV_GRANT_PATTERN.test(item))),
+  PLUGIN_STATE_DIR: z.string().default('./data/plugins'),
+  // Public catalog is independent from local plugin administration. Submissions
+  // are published only after deterministic + AI review and owner approval.
+  PLUGIN_MARKETPLACE_ENABLED: booleanFromEnv.default(false),
+  PLUGIN_MARKETPLACE_ADMIN_TOKEN: z.string().default('').refine(value => value === '' || value.length >= 16,
+    'plugin marketplace admin token must be at least 16 characters'),
+  PLUGIN_MARKETPLACE_SUBMIT_RATE_PER_HOUR: z.coerce.number().int().min(1).max(100).default(5),
+  PLUGIN_MARKETPLACE_PUBLIC_ORIGIN: z.preprocess(value => value === '' ? undefined : value, z.string().url().refine(value => {
+    try { const parsed = new URL(value); return parsed.protocol === 'https:' && !parsed.username && !parsed.password && parsed.pathname === '/'; }
+    catch { return false; }
+  }, 'plugin marketplace public origin must be an HTTPS origin without credentials or path').optional()),
   SEARXNG_URL: z.string().url().optional(),
   XAI_API_KEY: z.string().optional(),
   XAI_SEARCH_BASE_URL: z.string().url().default('https://new-api-zhcm.onrender.com/v1'),
