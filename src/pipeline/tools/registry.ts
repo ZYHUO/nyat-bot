@@ -22,17 +22,50 @@ import {
 } from './agent-tools.js';
 import { env } from '../../env.js';
 import { loadSkills, type LoadedSkillEntry } from './skill-loader.js';
+import { getPluginStore, isPluginSystemEnabled } from '../../plugins/index.js';
+import { loadInstalledPluginTools } from '../../plugins/runtime.js';
 
 // Skills are loaded once at startup and cached
 let _skillsCache: Record<string, LoadedSkillEntry> | undefined;
 let _skillsLoading: Promise<void> | undefined;
+let _skillsGeneration = 0;
 
 export function preloadSkills(): Promise<void> {
   if (_skillsLoading) return _skillsLoading;
-  _skillsLoading = loadSkills(env().SKILLS_DIR).then((skills) => {
-    _skillsCache = skills;
+  const generation = ++_skillsGeneration;
+  let builtinsLoaded = false;
+  const loading = (async () => {
+    const skills = await loadSkills(env().SKILLS_DIR);
+    builtinsLoaded = true;
+    if (generation !== _skillsGeneration) return;
+    if (!isPluginSystemEnabled()) {
+      _skillsCache = skills;
+      return;
+    }
+    try {
+      const plugins = await loadInstalledPluginTools({ store: getPluginStore() });
+      if (generation === _skillsGeneration) _skillsCache = { ...plugins, ...skills };
+    } catch (error) {
+      // Built-ins remain usable, but the caller must see the failure so the
+      // plugin revision listener retries instead of marking stale state applied.
+      if (generation === _skillsGeneration) _skillsCache = skills;
+      throw error;
+    }
+  })().catch(error => {
+    if (!builtinsLoaded && generation === _skillsGeneration) _skillsCache = undefined;
+    throw error;
+  }).finally(() => {
+    if (_skillsLoading === loading) _skillsLoading = undefined;
   });
-  return _skillsLoading;
+  _skillsLoading = loading;
+  return loading;
+}
+
+/** Re-read built-in and installed plugin tools after an owner changes a plugin. */
+export async function reloadSkills(): Promise<void> {
+  _skillsGeneration++;
+  _skillsLoading = undefined;
+  await preloadSkills();
 }
 
 /**
@@ -54,6 +87,7 @@ export function listLoadedSkillNames(): string[] {
 function buildSchemasAndTools(
   chatId: number,
   userId: number,
+  includeSkills = true,
 ): { tools: Record<string, Tool>; schemas: Map<string, ZodTypeAny> } {
   const e = env();
   const tools: Record<string, Tool> = {};
@@ -222,7 +256,7 @@ function buildSchemasAndTools(
     }),
   );
 
-  if (_skillsCache) {
+  if (includeSkills && _skillsCache) {
     for (const [name, entry] of Object.entries(_skillsCache)) {
       register(name, entry.parameterSchema, entry.tool);
     }
@@ -320,4 +354,9 @@ export async function executeValidatedToolStep(
 
 export function getToolNames(chatId: number, userId: number): string[] {
   return Object.keys(buildToolSet(chatId, userId));
+}
+
+/** Authoritative built-in names for install-time plugin collision checks. */
+export function getBuiltinToolNames(chatId = 0, userId = 0): string[] {
+  return Object.keys(buildSchemasAndTools(chatId, userId, false).tools);
 }

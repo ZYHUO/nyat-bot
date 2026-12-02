@@ -28,7 +28,7 @@ export class DeliveryError extends Error {
     super(result.error instanceof Error ? result.error.message : `delivery_${result.status}:${result.reason ?? 'unconfirmed'}`);
     this.name = 'DeliveryError';
     const original = result.error as { delivery?: unknown; code?: unknown } | undefined;
-    this.delivery = result.status === 'unknown' ? 'unknown'
+    this.delivery = result.status === 'unknown' || result.parts.length > 0 ? 'unknown'
       : original?.delivery === 'rejected' ? 'rejected' : 'not_sent';
     this.code = typeof original?.code === 'string' ? original.code : `delivery_${result.status}`;
   }
@@ -45,7 +45,9 @@ export function requireSentDelivery(result: DeliveryResult): SentDelivery {
 
 /** Classify only at a transport boundary. Unclassified post-attempt errors are uncertain. */
 export function deliveryFailureStatus(error: unknown, attempted: boolean): 'failed' | 'unknown' {
-  if (error instanceof DeliveryError) return error.result.status === 'unknown' ? 'unknown' : 'failed';
+  if (error instanceof DeliveryError) {
+    return error.result.status === 'unknown' || error.result.parts.length > 0 ? 'unknown' : 'failed';
+  }
   if (!attempted) return 'failed';
   const e = error as { delivery?: unknown; error_code?: unknown; message?: unknown } | null;
   if (e?.delivery === 'unknown') return 'unknown';
@@ -56,6 +58,13 @@ export function deliveryFailureStatus(error: unknown, attempted: boolean): 'fail
   return 'unknown';
 }
 
+/** Route status for an already attempted DeliveryError in a multi-send loop. */
+export function deliveryErrorRouteStatus(error: DeliveryError): 'suppressed' | 'failed' | 'unknown' {
+  if (error.result.status === 'suppressed') return 'suppressed';
+  if (deliveryFailureStatus(error, true) === 'unknown') return 'unknown';
+  return error.result.status === 'sent' ? 'failed' : error.result.status;
+}
+
 export function isUnknownDelivery(error: unknown): boolean {
-  return error instanceof DeliveryError && error.result.status === 'unknown';
+  return error instanceof DeliveryError && (error.result.status === 'unknown' || error.result.parts.length > 0);
 }

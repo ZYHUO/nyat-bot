@@ -76,6 +76,8 @@ export const featuresSection = {
   CONTEXT_ENGINE_ENABLED: booleanFromEnv.default(true),
   // 日记 dream-journal(独立 flag,可不启 Meta 单独开)。
   DREAM_JOURNAL_ENABLED: booleanFromEnv.default(false),
+  // Background diary may choose anonymous themes from eligible active groups.
+  DREAM_JOURNAL_GROUP_TOPICS: booleanFromEnv.default(false),
   // Owner-reviewed typed business settings are opt-in; empty rollout list denies all.
   BUSINESS_CONFIG_ENABLED: booleanFromEnv.default(false),
   BUSINESS_CONFIG_CHAT_IDS: z.string().default('').transform(value => value.trim() ? value.split(',').map(item => Number(item.trim())) : [])
@@ -91,6 +93,22 @@ export const featuresSection = {
   // 日记发布频道/群 chatId。正数会规范成 -100{id}(超群/频道)；0=不发频道。
   DREAM_JOURNAL_CHAT_ID: z.coerce.number().int().default(0),
   DREAM_JOURNAL_USAGE: z.string().default('reply'),
+  // 写完日记后是否把该段发到 DREAM_JOURNAL_CHAT_ID 配置的频道。开时每个日记
+  // 时段写完本地文件后，把这一段确定性地发往频道——这是主人配置的发布路径，
+  // 与 business-config 的 publishToSource 隐私规则（日记只发回来源会话）是两条
+  // 独立的路，互不影响。默认关：关时日记只落本地文件，行为与未接入时一致。
+  DREAM_JOURNAL_PUBLISH_CHANNEL: booleanFromEnv.default(false),
+  // ── 频道当群聊（channel-as-chat）──
+  // 把日记频道（DREAM_JOURNAL_CHAT_ID 规范化后的 id，不另配第二个频道 id）纳入
+  // unified tick 的主动发言目标集合：bot 知道那是广播频道而非群聊，发言自成
+  // 一体、不 @ 人不回复，且走比群聊严得多的独立门禁（每日上限 + 最小间隔，
+  // 见 cron/channel-chat.ts）。默认关：关时频道永不成为 tick 目标，频道出口
+  // 只剩日记发布一条路，行为与未接入时一致。
+  CHANNEL_CHAT_ENABLED: booleanFromEnv.default(false),
+  // 频道每日最多主动发帖数（上海日界）。
+  CHANNEL_CHAT_DAILY_MAX: z.coerce.number().int().positive().default(3),
+  // 频道两次主动发帖的最小间隔（秒）。默认 4h，比群聊 2h 的 poke 间隔更严。
+  CHANNEL_CHAT_MIN_INTERVAL_SEC: z.coerce.number().int().positive().default(4 * 3600),
   // ── Silence Alert —— bot 沉默检测(端到端回复健康)──
   // 监控「最近有人类活跃但 bot 超阈值没回复」的 chat,告警到 owner DM。
   // 默认关;开时需配 SILENCE_ALERT_CHAT_ID(owner DM chatId)才真正发送,否则只打日志。

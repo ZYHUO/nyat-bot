@@ -362,9 +362,16 @@ export function dedupSkippedCount(): number {
   return _dedupSkipped;
 }
 
+export interface SendMessageOptions extends Partial<DeliveryIdentity> {
+  markAnswered?: boolean;
+  beforeSend?: () => void;
+  /** Stable identity of a server-planned command reply segment. */
+  dedupPart?: { anchorMessageId: number; index: number };
+}
+
 export async function sendMessage(
   chatId: number, text: string, replyToId?: number, messageThreadId?: number,
-  options?: Partial<DeliveryIdentity> & { onReceipt?: (result: DeliveryResult) => void; markAnswered?: boolean; beforeSend?: () => void },
+  options?: SendMessageOptions & { onReceipt?: (result: DeliveryResult) => void },
 ): Promise<number> {
   const result = await sendMessageDetailed(chatId, text, replyToId, messageThreadId, options);
   options?.onReceipt?.(result);
@@ -374,7 +381,7 @@ export async function sendMessage(
 /** One logical send, including acknowledged shards when a later shard fails. */
 export async function sendMessageDetailed(
   chatId: number, text: string, replyToId?: number, messageThreadId?: number,
-  identity?: Partial<DeliveryIdentity> & { beforeSend?: () => void; markAnswered?: boolean },
+  identity?: SendMessageOptions,
 ): Promise<DeliveryResult> {
   const base = {
     intentId: identity?.intentId ?? randomUUID(), revision: identity?.revision ?? 0,
@@ -399,7 +406,14 @@ export async function sendMessageDetailed(
       assertTelegramPayload({ chat_id: chatId, reply_to_message_id: replyToId, message_thread_id: messageThreadId });
       let duplicate = false;
       try {
-        duplicate = await getRedis().set(dedupKey(chatId, text.trim()), '1', 'EX', DEDUP_TTL_SEC, 'NX') !== 'OK';
+        const part = identity?.dedupPart;
+        // Acknowledging a command is not unsolicited repetition. Compare by
+        // inbound command and planned segment, not similar words across turns.
+        const key = part && Number.isSafeInteger(part.anchorMessageId) && part.anchorMessageId > 0
+          && Number.isSafeInteger(part.index) && part.index >= 0
+          ? `xxb:send:dedup:${chatId}:part:${part.anchorMessageId}:${part.index}`
+          : dedupKey(chatId, text);
+        duplicate = await getRedis().set(key, '1', 'EX', DEDUP_TTL_SEC, 'NX') !== 'OK';
       } catch { /* Text similarity suppression is best-effort, not a delivery claim. */ }
       if (duplicate) {
         _dedupSkipped += 1;

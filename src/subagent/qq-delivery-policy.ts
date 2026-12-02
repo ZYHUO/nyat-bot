@@ -1,3 +1,6 @@
+import { findMarkdownFenceSpans } from '../pipeline/reply/markdown-fences.js';
+import { findInlineCodeSpans } from '../pipeline/reply/inline-code.js';
+
 export const QQ_MAX_TEXT_BUBBLES = 2;
 export const QQ_MAX_BUBBLE_CHARS = 120;
 const MAX_REPLY_CHARS = QQ_MAX_TEXT_BUBBLES * QQ_MAX_BUBBLE_CHARS;
@@ -15,14 +18,21 @@ export function planQQTextBubbles(input: string): string[] {
     '未发送：QQ 一次最多 2 个短气泡，每个不超过 120 字。请压缩完整回答，或用 telegram.sendTextFile 发送长内容；不要分多次绕过限额。');
   if (!text) throw new QQTextPolicyError('qq_text_empty', '未发送：正文为空。');
   if (size(text) > MAX_REPLY_CHARS) throw tooLong();
-  const protectedSpans = [...text.matchAll(/```[\s\S]*?(?:```|$)|`[^`\n]*`|https?:\/\/[^\s<>"']+/g)]
-    .map(match => ({ start: match.index, end: match.index + match[0].length }));
+  const protectedSpans = [
+    ...findMarkdownFenceSpans(text).map(([start, end]) => ({ start, end })),
+    ...findInlineCodeSpans(text).map(([start, end]) => ({ start, end })),
+    ...[...text.matchAll(/https?:\/\/[^\s<>"'。！？；，]+/g)]
+      .map(match => ({ start: match.index!, end: match.index! + match[0].length })),
+  ];
   const candidates: number[] = [];
   const explicitBreaks: number[] = [];
   for (let i = 0; i < text.length; i++) {
-    if (!/[\n。！？!?；;]/u.test(text[i]!)) continue;
+    if (!/[\n。！？!?；;，,.]/u.test(text[i]!)) continue;
     if (protectedSpans.some(span => i >= span.start && i < span.end)) continue;
-    if (i + 1 < text.length && /[。！？!?；;]/u.test(text[i + 1]!)) continue;
+    if (text[i] === '.' && i > 0 && i + 1 < text.length
+      && /[A-Za-z0-9]/.test(text[i - 1]!) && /[A-Za-z0-9]/.test(text[i + 1]!)) continue;
+    if (text[i] === ',' && i > 0 && i + 1 < text.length
+      && /\d/.test(text[i - 1]!) && /\d/.test(text[i + 1]!)) continue;
     const point = i + 1;
     const left = text.slice(0, point).trim(), right = text.slice(point).trim();
     if (left && right && size(left) <= QQ_MAX_BUBBLE_CHARS && size(right) <= QQ_MAX_BUBBLE_CHARS) {

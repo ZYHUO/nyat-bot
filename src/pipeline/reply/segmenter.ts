@@ -4,6 +4,8 @@
 // ────────────────────────────────────────
 
 import { logger } from '../../shared/logger.js';
+import { findMarkdownFenceSpans } from './markdown-fences.js';
+import { findInlineCodeSpans } from './inline-code.js';
 
 // ─── Configuration ───
 
@@ -12,7 +14,7 @@ export interface SegmenterConfig {
   enabled: boolean;
   /** Max characters per segment before forced split */
   maxLength: number;
-  /** Max number of segments (overflow → return full text or fallback) */
+  /** Preferred bubble count; fold overflow into the last bubble before length enforcement. */
   maxSentenceNum: number;
   /** On overflow, return full text (true) or default reply (false) */
   enableOverflowReturnAll: boolean;
@@ -129,12 +131,77 @@ function protectKaomoji(text: string): { text: string; mapping: Map<string, stri
  * Recover kaomoji placeholders back to original strings.
  */
 function recoverKaomoji(segments: string[], mapping: Map<string, string>): string[] {
-  return segments.map((seg) => {
+  return segments.map(seg => {
     let s = seg;
     mapping.forEach((original, placeholder) => {
-      s = s.replace(placeholder, original);
+      s = s.replace(placeholder, () => original);
     });
     return s;
+  });
+}
+
+/** Keep fences and URLs atomic so punctuation/length handling cannot corrupt them. */
+function protectAtomicContent(text: string): { text: string; mapping: Map<string, string> } {
+  const mapping = new Map<string, string>();
+  const ranges: ReadonlyArray<readonly [number, number]> = [
+    [0xe000, 0xf8ff], // BMP private use
+    [0x1100, 0x11ff], // Hangul Jamo, outside the CJK bracket-strip range
+    [0x2e80, 0x2eff], // CJK radicals supplement, also outside that range
+  ];
+  const used = new Set<number>();
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (ranges.some(([start, end]) => code >= start && code <= end)) used.add(code);
+  }
+  let rangeIndex = 0;
+  let nextCode: number = ranges[0]![0];
+  const nextPlaceholder = (): string | null => {
+    while (rangeIndex < ranges.length) {
+      const [, end] = ranges[rangeIndex]!;
+      if (nextCode > end) {
+        rangeIndex++;
+        nextCode = ranges[rangeIndex]?.[0] ?? 0;
+        continue;
+      }
+      const code = nextCode++;
+      if (used.has(code)) continue;
+      used.add(code);
+      return String.fromCharCode(code);
+    }
+    return null;
+  };
+  const protect = (pattern: RegExp): void => {
+    text = text.replace(pattern, match => {
+      const placeholder = nextPlaceholder();
+      if (placeholder === null) return match;
+      mapping.set(placeholder, match);
+      return placeholder;
+    });
+  };
+  for (const [start, end] of findMarkdownFenceSpans(text).reverse()) {
+    const original = text.slice(start, end);
+    const placeholder = nextPlaceholder();
+    if (placeholder === null) continue;
+    mapping.set(placeholder, original);
+    text = text.slice(0, start) + placeholder + text.slice(end);
+  }
+  for (const [start, end] of findInlineCodeSpans(text).reverse()) {
+    const original = text.slice(start, end);
+    const placeholder = nextPlaceholder();
+    if (placeholder === null) continue;
+    mapping.set(placeholder, original);
+    text = text.slice(0, start) + placeholder + text.slice(end);
+  }
+  protect(/\bhttps?:\/\/[^\s<>"'，。；！？]+/gi);
+  return { text, mapping };
+}
+
+function recoverAtomicContent(segments: string[], mapping: Map<string, string>): string[] {
+  const replacements = [...mapping.entries()].reverse();
+  return segments.map(segment => {
+    let value = segment;
+    replacements.forEach(([placeholder, original]) => { value = value.replaceAll(placeholder, () => original); });
+    return value;
   });
 }
 
@@ -216,11 +283,46 @@ function randomRemovePunctuation(text: string, periodDropRate = 0.9): string {
 
 // ─── Core splitting ───
 
-const SPLIT_CHARS = new Set(['，', ',', '。', ';', '；']);
+const SPLIT_CHARS = new Set(['，', ',', '。', '.', ';', '；']);
 const SPACE_CHARS = new Set([' ', '\n']);
+const DOMAIN_TLDS = new Set([
+  'com', 'org', 'net', 'edu', 'gov', 'mil', 'int', 'info', 'biz', 'me', 'tv', 'xyz',
+  'online', 'site', 'tech', 'cloud', 'shop', 'store', 'pro', 'top', 'vip', 'io', 'ai', 'co',
+  'dev', 'app', 'cn', 'uk', 'jp', 'kr', 'de', 'fr', 'au', 'ca', 'us', 'ru', 'in', 'br',
+  'nl', 'se', 'no', 'fi', 'dk', 'ch', 'at', 'es', 'it', 'pl', 'cz', 'sg', 'hk', 'tw',
+]);
 
-interface Segment {
+function isSemverDot(text: string, index: number): boolean {
+  const tokenChar = /[A-Za-z0-9+._-]/;
+  let start = index;
+  let end = index + 1;
+  while (start > 0 && tokenChar.test(text[start - 1]!)) start--;
+  while (end < text.length && tokenChar.test(text[end]!)) end++;
+  const raw = text.slice(start, end);
+  // A sentence-ending period is not part of the version token.
+  if (index === end - 1 && raw.endsWith('.')) return false;
+  const token = raw.replace(/\.+$/, '');
+  return /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(token);
+}
+
+function isProtectedDot(text: string, index: number): boolean {
+  const previous = index > 0 ? text[index - 1]! : '';
+  const next = index + 1 < text.length ? text[index + 1]! : '';
+  if (!previous || !next || previous === '.' || next === '.') return true;
+  if (/\d/.test(previous) && /\d/.test(next)) return true;
+  if (isSemverDot(text, index)) return true;
+  const left = /[A-Za-z0-9-]+$/.exec(text.slice(0, index))?.[0] ?? '';
+  const right = /^[A-Za-z]+/.exec(text.slice(index + 1))?.[0].toLowerCase() ?? '';
+  return !!left && DOMAIN_TLDS.has(right);
+}
+
+interface SourceSpan {
   content: string;
+  /** UTF-16 offset into the processed original. */
+  start: number;
+}
+
+interface Segment extends SourceSpan {
   separator: string;
 }
 
@@ -239,7 +341,10 @@ interface Segment {
  * - Medium text (12-31 chars): 40% merge probability
  * - Long text (≥32 chars): 30% merge probability
  */
-function splitIntoSentences(text: string): string[] {
+function splitIntoSentences(
+  text: string,
+  protectedSpans?: Array<{ start: number; end: number }>,
+): SourceSpan[] {
   const len = text.length;
   if (len === 0) return [];
 
@@ -284,11 +389,23 @@ function splitIntoSentences(text: string): string[] {
       continue;
     }
 
+    // Inside protected spans (fenced code) nothing is a boundary:
+    // a literal \n or . inside a fence is code, not a split point.
+    if (protectedSpans && protectedSpans.some((span) => i >= span.start && i < span.end)) {
+      currentSegment += char;
+      i++;
+      continue;
+    }
+
     // Check if we should split at this character
     let canSplit = false;
 
     if (SPLIT_CHARS.has(char!)) {
-      canSplit = true;
+      const previous = i > 0 ? text[i - 1]! : '';
+      const next = i + 1 < len ? text[i + 1]! : '';
+      const dotRun = char === '.' && (previous === '.' || next === '.');
+      const numericComma = char === ',' && /\d/.test(previous) && /\d/.test(next);
+      canSplit = !(char === '.' && (dotRun || isProtectedDot(text, i)) || numericComma);
     } else if (SPACE_CHARS.has(char!)) {
       // Only split at spaces if not between alphanumeric characters
       const prevChar = i > 0 ? text[i - 1]! : '';
@@ -313,11 +430,14 @@ function splitIntoSentences(text: string): string[] {
 
     if (canSplit) {
       if (currentSegment) {
-        segments.push({ content: currentSegment, separator: char! });
+        segments.push({ content: currentSegment, start: i - currentSegment.length, separator: char! });
+        currentSegment = '';
       } else if (SPACE_CHARS.has(char!)) {
-        segments.push({ content: '', separator: char! });
+        segments.push({ content: '', start: i, separator: char! });
+      } else {
+        // Leading punctuation is content, not an empty separator to discard.
+        currentSegment += char;
       }
-      currentSegment = '';
     } else {
       currentSegment += char;
     }
@@ -326,12 +446,12 @@ function splitIntoSentences(text: string): string[] {
 
   // Add last segment (no trailing separator)
   if (currentSegment) {
-    segments.push({ content: currentSegment, separator: '' });
+    segments.push({ content: currentSegment, start: len - currentSegment.length, separator: '' });
   }
 
   // Filter empty segments
   const filtered = segments.filter((s) => s.content || s.separator);
-  if (filtered.length === 0) return [text];
+  if (filtered.length === 0) return [{ content: text, start: 0 }];
 
   // Probabilistic merging
   let mergeProbability: number;
@@ -352,32 +472,27 @@ function splitIntoSentences(text: string): string[] {
     ) {
       const next = filtered[idx + 1]!;
       if (next.content) {
-        merged.push({ content: content + separator + next.content, separator: next.separator });
+        merged.push({ ...seg, content: content + separator + next.content, separator: next.separator });
       } else {
-        merged.push({ content, separator: next.separator });
+        merged.push({ ...seg, separator: next.separator });
       }
       idx += 2;
     } else {
-      merged.push({ content, separator });
+      merged.push(seg);
       idx += 1;
     }
   }
 
-  // Extract final sentence content, normalize whitespace
-  let finalSentences = merged
-    .map((s) => s.content)
-    .filter((s) => s.trim())
-    .map((s) => s.replace(/[^\S\r\n]*[\r\n]+[^\S\r\n]*/g, ' ').trim());
-
-  if (finalSentences.length === 0) finalSentences = [text];
-  return finalSentences;
+  const spans = merged.filter(({ content }) => content.trim());
+  return spans.length > 0 ? spans : [{ content: text, start: 0 }];
 }
 
-function enforceSegmentLength(sentences: string[], maxLength: number): string[] {
+function enforceSegmentLength(sentences: SourceSpan[], maxLength: number): SourceSpan[] {
   const limit = Math.max(1, Math.floor(maxLength));
-  const result: string[] = [];
+  const result: SourceSpan[] = [];
   for (const sentence of sentences) {
-    let rest = sentence;
+    let rest = sentence.content.trimStart();
+    let start = sentence.start + sentence.content.length - rest.length;
     while (rest.length > limit) {
       let cut = limit;
       const window = rest.slice(0, limit);
@@ -390,14 +505,17 @@ function enforceSegmentLength(sentences: string[], maxLength: number): string[] 
         window.lastIndexOf('，'),
         window.lastIndexOf(','),
         window.lastIndexOf(' '),
+        window.lastIndexOf('\n'),
       );
       if (boundary >= Math.floor(limit * 0.55)) cut = boundary + 1;
-      result.push(rest.slice(0, cut).trim());
-      rest = rest.slice(cut).trimStart();
+      result.push({ content: rest.slice(0, cut).trimEnd(), start });
+      const remainder = rest.slice(cut);
+      rest = remainder.trimStart();
+      start += cut + remainder.length - rest.length;
     }
-    if (rest.trim()) result.push(rest.trim());
+    if (rest.trim()) result.push({ content: rest.trimEnd(), start });
   }
-  return result.filter(Boolean);
+  return result;
 }
 
 // ─── Main entry ───
@@ -437,7 +555,11 @@ export function segmentReply(text: string, config?: Partial<SegmenterConfig>): S
     return { segments: [cfg.defaultReply], originalText: text };
   }
 
-  // 1. Protect kaomoji
+  // 1. Protect atomic content before any normalization or bracket stripping.
+  const atomic = protectAtomicContent(processed);
+  processed = atomic.text;
+
+  // 2. Protect kaomoji
   let kaomojiMapping = new Map<string, string>();
   if (cfg.enableKaomojiProtection) {
     const protected_ = protectKaomoji(processed);
@@ -454,28 +576,24 @@ export function segmentReply(text: string, config?: Partial<SegmenterConfig>): S
   if (getWesternRatio(processed) < 0.1 && processed.length > maxLengthDoubled) {
     logger.info({ length: processed.length, max: maxLengthDoubled }, 'Reply exceeds natural segment length, forcing safe split');
   }
-  let sentences = splitIntoSentences(processed);
-  sentences = enforceSegmentLength(sentences, cfg.maxLength);
-
-  // 5. Random punctuation removal on each sentence
-  sentences = sentences.map((s) => randomRemovePunctuation(s, cfg.periodDropRate));
-
-  // 6. Recover kaomoji
+  const parts = enforceSegmentLength(splitIntoSentences(processed), cfg.maxLength);
+  const bubbleLimit = Math.max(1, Math.floor(cfg.maxSentenceNum));
+  const overflow = parts.length > bubbleLimit;
+  const head = overflow ? parts.slice(0, bubbleLimit - 1) : parts;
+  // Humanize only the bubbles that were actually split out; the folded tail
+  // keeps its original paragraph breaks, spacing and punctuation.
+  let sentences = head.map(({ content }) =>
+    randomRemovePunctuation(content.replace(/[^\S\r\n]*[\r\n]+[^\S\r\n]*/g, ' '), cfg.periodDropRate));
+  if (overflow) {
+    const start = parts[bubbleLimit - 1]!.start;
+    // Source offsets still identify the tail after probabilistic merging or a
+    // size split. Rejoining the parsed strings would invent punctuation.
+    const tail = processed.slice(start);
+    sentences.push(...enforceSegmentLength([{ content: tail, start }], cfg.maxLength).map(({ content }) => content));
+    logger.info({ count: sentences.length, originalCount: parts.length }, 'Merged overflow segments safely');
+  }
   if (kaomojiMapping.size > 0) {
     sentences = recoverKaomoji(sentences, kaomojiMapping);
-  }
-
-  // 8. Max sentence count: merge overflow into the final safe segment instead of
-  // returning the original long text or replacing it with a fallback reply.
-  if (sentences.length > cfg.maxSentenceNum) {
-    const kept = sentences.slice(0, Math.max(1, cfg.maxSentenceNum));
-    const overflow = sentences.slice(Math.max(1, cfg.maxSentenceNum)).join('，');
-    const last = kept.length - 1;
-    if (overflow && last >= 0) {
-      kept[last] = `${kept[last]}，${overflow}`;
-    }
-    sentences = enforceSegmentLength(kept, cfg.maxLength);
-    logger.info({ count: sentences.length, originalCount: kept.length }, 'Merged overflow segments safely');
   }
 
   let final = sentences.filter((s) => s.trim());
@@ -490,6 +608,8 @@ export function segmentReply(text: string, config?: Partial<SegmenterConfig>): S
       return { segments: [cfg.defaultReply], originalText: text };
     }
   }
+
+  if (atomic.mapping.size > 0) final = recoverAtomicContent(final, atomic.mapping);
 
   return { segments: final, originalText: text };
 }

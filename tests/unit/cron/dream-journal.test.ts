@@ -1,15 +1,19 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
+const mockEnv = vi.hoisted(() => ({
+  DREAM_JOURNAL_ENABLED: true,
+  DREAM_JOURNAL_DIR: '/tmp/nyat-dream-journal-test',
+  DREAM_JOURNAL_DM: false,
+  DREAM_JOURNAL_CHAT_ID: 0,
+  DREAM_JOURNAL_PUBLISH_CHANNEL: false,
+  DREAM_JOURNAL_USAGE: 'summarize',
+  DREAM_JOURNAL_HOOK_SLEEP: true,
+  CHANNEL_CHAT_MIN_INTERVAL_SEC: 4 * 3600,
+  MASTER_UID: 7624515600,
+}));
+
 vi.mock('../../../src/env.js', () => ({
-  env: () => ({
-    DREAM_JOURNAL_ENABLED: true,
-    DREAM_JOURNAL_DIR: '/tmp/nyat-dream-journal-test',
-    DREAM_JOURNAL_DM: false,
-    DREAM_JOURNAL_CHAT_ID: 0,
-    DREAM_JOURNAL_USAGE: 'summarize',
-    DREAM_JOURNAL_HOOK_SLEEP: true,
-    MASTER_UID: 7624515600,
-  }),
+  env: () => mockEnv,
 }));
 
 vi.mock('../../../src/ai/fallback.js', () => ({
@@ -38,6 +42,8 @@ vi.mock('../../../src/db/redis.js', () => ({
     set: async () => 'OK',
     get: async () => null,
     del: async () => 1,
+    incr: async () => 1,
+    expire: async () => 1,
   }),
 }));
 
@@ -70,10 +76,26 @@ vi.mock('../../../src/bot/sender/telegram.js', () => ({
   sendMessage: vi.fn(async () => 1),
 }));
 
+vi.mock('../../../src/cron/channel-chat.js', () => ({
+  reserveChannelPost: vi.fn(async () => ({ allowed: true, reservation: { token: 'test-token', nowSec: 1_700_000_000 } })),
+  commitChannelPost: vi.fn(async () => true),
+  holdChannelAccounting: vi.fn(async () => {}),
+  releaseChannelPost: vi.fn(async () => {}),
+}));
+
 describe('dream-journal', () => {
   beforeEach(async () => {
     const { rm } = await import('node:fs/promises');
     await rm('/tmp/nyat-dream-journal-test', { recursive: true, force: true });
+    mockEnv.DREAM_JOURNAL_CHAT_ID = 0;
+    mockEnv.DREAM_JOURNAL_PUBLISH_CHANNEL = false;
+    const { sendMessage } = await import('../../../src/bot/sender/telegram.js');
+    const { commitChannelPost, holdChannelAccounting, releaseChannelPost, reserveChannelPost } = await import('../../../src/cron/channel-chat.js');
+    vi.mocked(sendMessage).mockClear();
+    vi.mocked(reserveChannelPost).mockClear();
+    vi.mocked(commitChannelPost).mockClear();
+    vi.mocked(holdChannelAccounting).mockClear();
+    vi.mocked(releaseChannelPost).mockClear();
   });
 
   it('appends a markdown diary entry when model says WRITE', async () => {
@@ -109,6 +131,136 @@ describe('dream-journal', () => {
     expect(r.path).toBeTruthy();
     expect(r.slot).toBe('free');
     expect(r.reason).toBe('wrote');
+  });
+
+  // 日记发到频道（DREAM_JOURNAL_PUBLISH_CHANNEL）：来源是主人 DM 时，
+  // publishToSource 不触发，日记原本只落本地文件。这里锁住新发布路：
+  // 开关开 + 配了频道 id 才发，且发的是规范化后的频道 id。
+  describe('发布到频道（DREAM_JOURNAL_PUBLISH_CHANNEL）', () => {
+    it('flag 开且配了频道 id 时，写完把这一段发到频道', async () => {
+      mockEnv.DREAM_JOURNAL_PUBLISH_CHANNEL = true;
+      mockEnv.DREAM_JOURNAL_CHAT_ID = 3954993432;
+      const { runDreamJournal } = await import('../../../src/cron/dream-journal.js');
+      const { sendMessage } = await import('../../../src/bot/sender/telegram.js');
+      const path = await runDreamJournal({ slot: 'bedtime' });
+      expect(path).toBeTruthy();
+      expect(sendMessage).toHaveBeenCalledWith(
+        -1003954993432,
+        expect.stringContaining('📔'),
+      );
+    });
+
+    it('source 与配置频道相同时仍经过频道预订和记账', async () => {
+      mockEnv.DREAM_JOURNAL_PUBLISH_CHANNEL = true;
+      mockEnv.DREAM_JOURNAL_CHAT_ID = 999;
+      const { reserveChannelPost, commitChannelPost } = await import('../../../src/cron/channel-chat.js');
+      const { runDreamJournal } = await import('../../../src/cron/dream-journal.js');
+      const { sendMessage } = await import('../../../src/bot/sender/telegram.js');
+      const path = await runDreamJournal({ slot: 'bedtime', sourceChatId: -100999 });
+      expect(path).toBeTruthy();
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(sendMessage).toHaveBeenCalledWith(-100999, expect.stringContaining('📔'));
+      expect(reserveChannelPost).toHaveBeenCalledOnce();
+      expect(commitChannelPost).toHaveBeenCalledWith({ token: 'test-token', nowSec: 1_700_000_000 }, expect.any(Number));
+    });
+
+    it('source 与配置频道相同且频道发布关闭时不绕过门禁直接发送', async () => {
+      mockEnv.DREAM_JOURNAL_PUBLISH_CHANNEL = false;
+      mockEnv.DREAM_JOURNAL_CHAT_ID = 999;
+      const { reserveChannelPost } = await import('../../../src/cron/channel-chat.js');
+      const { runDreamJournal } = await import('../../../src/cron/dream-journal.js');
+      const { sendMessage } = await import('../../../src/bot/sender/telegram.js');
+      const path = await runDreamJournal({ slot: 'bedtime', sourceChatId: -100999 });
+      expect(path).toBeTruthy();
+      expect(sendMessage).not.toHaveBeenCalled();
+      expect(reserveChannelPost).not.toHaveBeenCalled();
+    });
+
+    it('频道门禁否决时不发送确定性日记', async () => {
+      mockEnv.DREAM_JOURNAL_PUBLISH_CHANNEL = true;
+      mockEnv.DREAM_JOURNAL_CHAT_ID = 3954993432;
+      const { reserveChannelPost } = await import('../../../src/cron/channel-chat.js');
+      vi.mocked(reserveChannelPost).mockResolvedValueOnce({ allowed: false, reason: 'daily_cap', retryAfterSec: 3600 });
+      const { runDreamJournal } = await import('../../../src/cron/dream-journal.js');
+      const { sendMessage } = await import('../../../src/bot/sender/telegram.js');
+      const path = await runDreamJournal({ slot: 'bedtime' });
+      expect(path).toBeTruthy();
+      expect(sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('确认发送后记账失败不释放频道门禁', async () => {
+      mockEnv.DREAM_JOURNAL_PUBLISH_CHANNEL = true;
+      mockEnv.DREAM_JOURNAL_CHAT_ID = 3954993432;
+      const { commitChannelPost, holdChannelAccounting, releaseChannelPost } = await import('../../../src/cron/channel-chat.js');
+      vi.mocked(commitChannelPost).mockResolvedValueOnce(false);
+      vi.mocked(releaseChannelPost).mockClear();
+      const { runDreamJournal } = await import('../../../src/cron/dream-journal.js');
+      const { sendMessage } = await import('../../../src/bot/sender/telegram.js');
+      const path = await runDreamJournal({ slot: 'bedtime' });
+      expect(path).toBeTruthy();
+      expect(sendMessage).toHaveBeenCalledWith(-1003954993432, expect.stringContaining('📔'));
+      expect(releaseChannelPost).not.toHaveBeenCalled();
+      expect(holdChannelAccounting).toHaveBeenCalledWith(expect.any(Number), 4 * 3600, 'commit_failed', 'test-token');
+    });
+
+    it('ambiguous delivery failure holds accounting instead of releasing the gate', async () => {
+      mockEnv.DREAM_JOURNAL_PUBLISH_CHANNEL = true;
+      mockEnv.DREAM_JOURNAL_CHAT_ID = 3954993432;
+      const { holdChannelAccounting, releaseChannelPost } = await import('../../../src/cron/channel-chat.js');
+      const { DeliveryError } = await import('../../../src/shared/delivery-result.js');
+      const { sendMessage } = await import('../../../src/bot/sender/telegram.js');
+      vi.mocked(sendMessage).mockRejectedValueOnce(new DeliveryError({
+        intentId: 'journal-test', revision: 1, status: 'unknown', chatId: -1003954993432,
+        parts: [], plannedPartCount: 1, reason: 'timeout',
+      }));
+      const { runDreamJournal } = await import('../../../src/cron/dream-journal.js');
+      expect(await runDreamJournal({ slot: 'bedtime' })).toBeTruthy();
+      expect(releaseChannelPost).not.toHaveBeenCalled();
+      expect(holdChannelAccounting).toHaveBeenCalledWith(expect.any(Number), 4 * 3600, 'ambiguous_delivery', 'test-token');
+    });
+
+    it('does not swallow an accounting-hold failure after ambiguous delivery', async () => {
+      mockEnv.DREAM_JOURNAL_PUBLISH_CHANNEL = true;
+      mockEnv.DREAM_JOURNAL_CHAT_ID = 3954993432;
+      const { holdChannelAccounting, releaseChannelPost } = await import('../../../src/cron/channel-chat.js');
+      const { DeliveryError } = await import('../../../src/shared/delivery-result.js');
+      const { sendMessage } = await import('../../../src/bot/sender/telegram.js');
+      vi.mocked(sendMessage).mockRejectedValueOnce(new DeliveryError({
+        intentId: 'journal-hold-failed', revision: 1, status: 'unknown', chatId: -1003954993432,
+        parts: [], plannedPartCount: 1, reason: 'timeout',
+      }));
+      vi.mocked(holdChannelAccounting).mockRejectedValueOnce(new Error('hold unavailable'));
+      const { runDreamJournal } = await import('../../../src/cron/dream-journal.js');
+      await expect(runDreamJournal({ slot: 'bedtime' })).rejects.toThrow('hold unavailable');
+      expect(releaseChannelPost).not.toHaveBeenCalled();
+    });
+
+    it('partial acknowledged delivery holds accounting instead of releasing the gate', async () => {
+      mockEnv.DREAM_JOURNAL_PUBLISH_CHANNEL = true;
+      mockEnv.DREAM_JOURNAL_CHAT_ID = 3954993432;
+      const { holdChannelAccounting, releaseChannelPost } = await import('../../../src/cron/channel-chat.js');
+      const { DeliveryError } = await import('../../../src/shared/delivery-result.js');
+      const { sendMessage } = await import('../../../src/bot/sender/telegram.js');
+      vi.mocked(sendMessage).mockRejectedValueOnce(new DeliveryError({
+        intentId: 'journal-partial', revision: 1, status: 'failed', chatId: -1003954993432,
+        parts: [{ messageId: 77, text: 'confirmed shard', partIndex: 0 }],
+        plannedPartCount: 2, reason: 'later_shard_failed',
+      }));
+      const { runDreamJournal } = await import('../../../src/cron/dream-journal.js');
+      expect(await runDreamJournal({ slot: 'bedtime' })).toBeTruthy();
+      expect(releaseChannelPost).not.toHaveBeenCalled();
+      expect(holdChannelAccounting).toHaveBeenCalledWith(expect.any(Number), 4 * 3600, 'ambiguous_delivery', 'test-token');
+    });
+
+    it('flag 关时即使配了频道 id 也不发频道', async () => {
+      mockEnv.DREAM_JOURNAL_PUBLISH_CHANNEL = false;
+      mockEnv.DREAM_JOURNAL_CHAT_ID = 3954993432;
+      const { runDreamJournal } = await import('../../../src/cron/dream-journal.js');
+      const { sendMessage } = await import('../../../src/bot/sender/telegram.js');
+      const path = await runDreamJournal({ slot: 'bedtime' });
+      expect(path).toBeTruthy();
+      expect(sendMessage).not.toHaveBeenCalled();
+    });
   });
 
   // 2026-09-21：`free`（随手）那一档以前**配置上永远走不到** —— 默认两个 cron 槽

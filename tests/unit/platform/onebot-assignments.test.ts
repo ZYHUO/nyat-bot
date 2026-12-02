@@ -31,6 +31,7 @@ import {
 import {
   getOneBotAssignmentStatus, previewOneBotAssignment, tryHandleOneBotAssignmentCommand,
 } from '../../../src/platform/onebot-assignments.js';
+import { parseQqAssignmentIntent } from '../../../src/platform/qq-natural.js';
 
 const NOW = 1_800_000_000_000;
 let db: Database.Database;
@@ -64,12 +65,14 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); db.close(); });
 
 describe('owner assignment preview and verified destination', () => {
-  it('resolves one exact group and returns a canonical confirm command without creating anything', async () => {
+  it('resolves one exact group and returns a natural-language confirmation without creating anything', async () => {
     const result = await previewOneBotAssignment(ownerChatId, { ...once, target: '朋友群' });
     expect(result).toMatchObject({ status: 'ready', mode: 'once', maxMessages: 1,
       target: { accountId: '80001', groupId: '50001', title: '朋友群' } });
     if (result.status !== 'ready') throw new Error('expected ready');
-    expect(JSON.parse(result.command.slice('/qq_assign '.length))).toMatchObject({ target: '50001', mode: 'once', maxMessages: 1 });
+    expect(parseQqAssignmentIntent(result.command)).toMatchObject({ kind: 'assign', input: {
+      target: '50001', mode: 'once', text: once.text,
+    } });
     expect(result.note).toContain('尚未创建或发送');
     expect(count()).toBe(0); expect(fixtures.enqueue).not.toHaveBeenCalled();
     expect(fixtures.directory).toHaveBeenCalledWith('80001');

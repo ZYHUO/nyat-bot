@@ -189,6 +189,7 @@ export interface PinnedFetchResult {
   headers: http.IncomingHttpHeaders;
   body: string;
   finalUrl: string;
+  truncated: boolean;
 }
 
 /**
@@ -203,6 +204,7 @@ export async function fetchUrlPinned(
     signal?: AbortSignal;
     timeoutMs?: number;
     maxBytes?: number;
+    followRedirects?: boolean;
   } = {},
 ): Promise<PinnedFetchResult> {
   let method = options.method ?? 'GET';
@@ -246,8 +248,8 @@ export async function fetchUrlPinned(
     if (code >= 300 && code < 400) {
       const loc = res.headers.location;
       const next = typeof loc === 'string' ? loc : Array.isArray(loc) ? loc[0] : undefined;
-      if (!next) {
-        return { statusCode: code, headers: res.headers, body: res.text, finalUrl: current };
+      if (!next || options.followRedirects === false) {
+        return { statusCode: code, headers: res.headers, body: res.text, finalUrl: current, truncated: res.truncated };
       }
       current = new URL(next, current).href;
       method = 'GET';
@@ -255,7 +257,7 @@ export async function fetchUrlPinned(
       continue;
     }
 
-    return { statusCode: code, headers: res.headers, body: res.text, finalUrl: current };
+    return { statusCode: code, headers: res.headers, body: res.text, finalUrl: current, truncated: res.truncated };
   }
 
   throw new Error('Too many redirects');
@@ -265,6 +267,7 @@ interface RequestOnceResult {
   statusCode?: number;
   headers: http.IncomingHttpHeaders;
   text: string;
+  truncated: boolean;
 }
 
 function requestOnce(opts: {
@@ -340,11 +343,17 @@ function requestOnce(opts: {
             statusCode: res.statusCode,
             headers: res.headers,
             text: Buffer.concat(chunks).toString('utf8'),
+            truncated: truncatedByCap,
           });
         };
         res.on('data', (chunk: Buffer) => {
+          if (chunk.length === 0) return;
           const room = maxBytes - total;
-          if (room <= 0) return;
+          if (room <= 0) {
+            truncatedByCap = true;
+            res.destroy();
+            return;
+          }
           if (chunk.length <= room) {
             chunks.push(chunk);
             total += chunk.length;

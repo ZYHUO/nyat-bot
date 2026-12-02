@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createQQBubbleBudget, planQQTextBubbles, resolveQQReplyAnchor } from '../../../src/subagent/qq-delivery-policy.js';
+import { createQQBubbleBudget, planQQTextBubbles, QQ_MAX_BUBBLE_CHARS, resolveQQReplyAnchor } from '../../../src/subagent/qq-delivery-policy.js';
 
 describe('QQ concise text delivery policy', () => {
   it('preserves short text and complete natural two-bubble replies', () => {
@@ -17,6 +17,71 @@ describe('QQ concise text delivery policy', () => {
     expect(planQQTextBubbles(text)).toHaveLength(2);
     expect(planQQTextBubbles(text).join('')).toBe(text);
   });
+  it('splits after a URL followed by CJK sentence punctuation', () => {
+    const left = `${'x'.repeat(91)} https://example.com。`;
+    const right = 'y'.repeat(110);
+    const bubbles = planQQTextBubbles(left + right);
+    expect(bubbles).toHaveLength(2);
+    expect(bubbles.join('')).toBe(left + right);
+    expect(bubbles[0]).toContain('https://example.com');
+  });
+
+  it('splits repeated sentence punctuation and repeated commas without dropping content', () => {
+    for (const text of [`甲${'。'.repeat(160)}`, `甲${'，'.repeat(160)}`]) {
+      const bubbles = planQQTextBubbles(text);
+      expect(bubbles).toHaveLength(2);
+      expect(bubbles.join('')).toBe(text);
+      expect(bubbles.every(bubble => [...bubble].length <= QQ_MAX_BUBBLE_CHARS)).toBe(true);
+    }
+  });
+
+  it('does not split decimals, versions or bare domains', () => {
+    expect(() => planQQTextBubbles(`${'甲'.repeat(60)} v1.2.3 ${'乙'.repeat(60)}`)).toThrow('压缩完整回答');
+    expect(() => planQQTextBubbles(`${'甲'.repeat(60)} example.com ${'乙'.repeat(60)}`)).toThrow('压缩完整回答');
+  });
+
+  it('does not split inline code containing a longer backtick run', () => {
+    const code = '`a ``` b, c`';
+    const bubbles = planQQTextBubbles(`${'甲'.repeat(60)}，${code}，${'乙'.repeat(60)}`);
+    expect(bubbles).toHaveLength(2);
+    expect(bubbles.some(bubble => bubble.includes(code))).toBe(true);
+  });
+
+  it('does not split multiline variable-length inline code at the midpoint', () => {
+    const code = '``a\nb. c``';
+    const bubbles = planQQTextBubbles(`${'x'.repeat(55)}，Use ${code} here，${'y'.repeat(55)}。`);
+    expect(bubbles).toHaveLength(2);
+    expect(bubbles.some(bubble => bubble.includes(code))).toBe(true);
+  });
+
+  it('does not split thousands-separated numbers', () => {
+    expect(() => planQQTextBubbles(`${'甲'.repeat(60)} 1,000,000 ${'乙'.repeat(60)}`)).toThrow('压缩完整回答');
+  });
+
+  it('does not split a fence on an inline matching run', () => {
+    const fence = `\`\`\`js\nconst s = "\`\`\`";\n${'x'.repeat(100)}\n\`\`\``;
+    expect(() => planQQTextBubbles(fence)).toThrow('压缩完整回答');
+  });
+
+  it('does not split fences nested in blockquotes or list items', () => {
+    const quoted = `> \`\`\`js\n> ${'x'.repeat(110)}\n> \`\`\``;
+    const listed = `- \`\`\`js\n  ${'x'.repeat(110)}\n  \`\`\``;
+    const quotedLiteralListFence = `> \`\`\`js\n> - \`\`\`\n> ${'x'.repeat(110)}\n> \`\`\``;
+    expect(() => planQQTextBubbles(quoted)).toThrow('压缩完整回答');
+    expect(() => planQQTextBubbles(listed)).toThrow('压缩完整回答');
+    expect(() => planQQTextBubbles(quotedLiteralListFence)).toThrow('压缩完整回答');
+  });
+
+  it('does not split inside variable-length outer fences', () => {
+    const fence = `\`\`\`\`markdown\n\`\`\`js\n${'x'.repeat(100)}\n\`\`\`\n\`\`\`\``;
+    expect(() => planQQTextBubbles(fence)).toThrow('压缩完整回答');
+  });
+
+  it('does not split inside tilde-fenced code', () => {
+    const fence = `~~~js\n${'x'.repeat(130)}\n~~~`;
+    expect(() => planQQTextBubbles(fence)).toThrow('压缩完整回答');
+  });
+
   it('rejects overflow before sending instead of dropping content or creating unlimited bubbles', () => {
     for (const text of ['甲'.repeat(121), '🙂'.repeat(241), '句。'.repeat(121)]) {
       expect(() => planQQTextBubbles(text)).toThrow('压缩完整回答');

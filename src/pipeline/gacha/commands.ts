@@ -4,6 +4,7 @@
 // collect + trade dupes with群友. Returns a reply string. Group chats only.
 // ────────────────────────────────────────
 
+import { isPlatformInternalId } from '../../platform/identity-store.js';
 import { getGroupMembers } from '../context/manager.js';
 import { RARITY_META, resolveCard } from './cards.js';
 import {
@@ -22,6 +23,7 @@ async function nameMap(chatId: number, uids: number[]): Promise<Map<number, stri
 
 export async function handleGachaCommand(chatId: number, uid: number, cmd: string, arg: string): Promise<string> {
   const a = arg.trim();
+  const qq = isPlatformInternalId(chatId);
 
   switch (cmd) {
     case '/cards':
@@ -31,7 +33,7 @@ export async function handleGachaCommand(chatId: number, uid: number, cmd: strin
       if (coll.length === 0) return '你还没有遇到过猫娘卡喵~ 每天签到、多冒泡就会慢慢遇到不同的猫猫！';
       const total = coll.reduce((s, e) => s + e.count, 0);
       const lines = coll.map((e) => `${e.card.emoji} ${RARITY_META[e.card.rarity].star} ${e.card.name}${e.count > 1 ? ` ×${e.count}` : ''}`);
-      return `🗂️ 你的猫娘图鉴（${coll.length} 种 / ${total} 张）：\n${lines.join('\n')}\n\n重复的可以 /wish 跟群友换你缺的~`;
+      return `🗂️ 你的猫娘图鉴（${coll.length} 种 / ${total} 张）：\n${lines.join('\n')}\n\n${qq ? '想换卡的话，直接问问谁有你心愿单里的卡' : '重复的可以 /wish 跟群友换你缺的'}~`;
     }
 
     case '/wish':
@@ -40,9 +42,9 @@ export async function handleGachaCommand(chatId: number, uid: number, cmd: strin
       const target = rest.join(' ');
       if (sub === 'add' || sub === '加') {
         const card = resolveCard(target);
-        if (!card) return `没找到这张卡喵~ 用 /cards 看看卡名`;
+        if (!card) return qq ? '没找到这张卡喵～可以让我看看你的图鉴。' : `没找到这张卡喵~ 用 /cards 看看卡名`;
         addWish(chatId, uid, card.id);
-        return `⭐ 已把「${card.name}」加进心愿单~ 用 /wish holders 看群里谁有`;
+        return `⭐ 已把「${card.name}」加进心愿单~ ${qq ? '可以问“群里谁有我想要的卡”' : '用 /wish holders 看群里谁有'}`;
       }
       if (sub === 'rm' || sub === 'del' || sub === '删') {
         const card = resolveCard(target);
@@ -65,8 +67,8 @@ export async function handleGachaCommand(chatId: number, uid: number, cmd: strin
       }
       // bare /wish → list
       const wl = getWishlist(chatId, uid);
-      if (wl.length === 0) return '心愿单是空的喵~ 用 `/wish add 卡名` 添加，再 `/wish holders` 找持有人';
-      return `⭐ 你的心愿单：\n${wl.map((c) => `${c.emoji} ${c.name}`).join('\n')}\n\n/wish holders 看谁有 · /wish wanted 看谁想要你的`;
+      if (wl.length === 0) return qq ? '心愿单是空的喵～直接说想把哪张卡加进心愿单。' : '心愿单是空的喵~ 用 `/wish add 卡名` 添加，再 `/wish holders` 找持有人';
+      return `⭐ 你的心愿单：\n${wl.map((c) => `${c.emoji} ${c.name}`).join('\n')}\n\n${qq ? '你可以问“谁有我想要的卡”或“谁想要我的卡”' : '/wish holders 看谁有 · /wish wanted 看谁想要你的'}`;
     }
 
     default:

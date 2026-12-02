@@ -543,6 +543,17 @@ describe('QQ unknown delivery closes the actual host and executor', () => {
     expect(f.held.has('confirmed')).toBe(false);
   });
 
+  it('retains the durable intent when a failed delivery has acknowledged parts', async () => {
+    const partial = new DeliveryError({
+      intentId: 'partial-intent', revision: 1, chatId, status: 'failed', plannedPartCount: 2,
+      parts: [{ messageId: 77, text: 'confirmed shard', partIndex: 0 }], reason: 'later_shard_failed',
+    });
+    await expect(withCodeActDeliveryIntent('partial-ack', chatId, async () => { throw partial; }))
+      .rejects.toMatchObject({ delivery: 'unknown' });
+    expect(f.held.has('partial-ack')).toBe(true);
+    expect(f.compareDelete).not.toHaveBeenCalled();
+  });
+
   it('retains another attempt if the stored intent changes before confirmation', async () => {
     const otherIntent = JSON.stringify({ attempt: 'another-worker' });
     await expect(withCodeActDeliveryIntent('changed', chatId, async () => {

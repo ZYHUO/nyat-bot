@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "plugins": [
+    {
+      "id": "skill-httpbin-echo",
+      "name": "HTTPBIN ECHO",
+      "version": "1.0.0",
+      "description": "A small data-only skill example that POSTs a string to httpbin and returns the JSON response.",
+      "author": "NyatBot examples",
+      "kinds": [
+        "skill"
+      ],
+      "permissions": [
+        "skill"
+      ],
+      "packageUrl": "./packages/skill-httpbin-echo.json",
+      "sha256": "73059a9d8a957d9ddde3b484f951399da4e7b35040f8dc2e0f8bd9dc4951734a",
+      "sizeBytes": 962
+    },
+    {
+      "id": "stepfun-search-mcp",
+      "name": "StepFun Search MCP",
+      "version": "1.0.0",
+      "description": "Example MCP server package for StepFun web search. Requires STEPFUN_SEARCH_API_KEY and a server that supports MCP initialize/tools/list/tools/call.",
+      "author": "NyatBot examples",
+      "kinds": [
+        "mcp"
+      ],
+      "permissions": [
+        "mcp"
+      ],
+      "packageUrl": "./packages/stepfun-search-mcp.json",
+      "sha256": "98e1ed4f885105eb9d0032bee57a44c9f583f44e26d1b87e82c364220b1e1540",
+      "sizeBytes": 717
+    }
+  ]
+}

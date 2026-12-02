@@ -113,7 +113,7 @@ describe('owner review commands and privacy', () => {
     expect(result.reply).toContain(id);
     expect(result.reply).toContain('我是新朋友');
     expect(result.reply).not.toContain('private-request-flag');
-    expect((await service.handleCommand(command('/qqhelp'))).reply).toContain('QQ通过');
+    expect((await service.handleCommand(command('/qqhelp'))).reply).toContain('通过申请');
     expect((await service.handleCommand(command('QQ帮助'))).reply).toContain('不自动批准');
     expect(await service.handleCommand(command('普通消息'))).toEqual({ handled: false });
   });
@@ -145,7 +145,7 @@ describe('owner review commands and privacy', () => {
 
   it('bounds reasons and rejects non-text command segments before external calls', async () => {
     const id = store();
-    expect((await service.handleCommand(command(`/qqreject ${id} ${'a'.repeat(201)}`))).reply).toContain('/qqhelp');
+    expect((await service.handleCommand(command(`/qqreject ${id} ${'a'.repeat(201)}`))).reply).toContain('拒绝申请');
     const msg = command(`/qqapprove ${id}`);
     msg.segments = [...msg.segments, { type: 'unsupported', platformType: 'file' }];
     expect((await service.handleCommand(msg)).reply).toContain('纯文本');

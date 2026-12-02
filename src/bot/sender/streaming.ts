@@ -2,7 +2,7 @@
 // Streaming Sender — editMessage-based streaming
 // ────────────────────────────────────────
 
-import { sendMessageDetailed, editMessage } from './telegram.js';
+import { sendMessageDetailed, editMessage, type SendMessageOptions } from './telegram.js';
 import { deliveryFailureStatus, requireSentDelivery, type DeliveryResult, type SentDelivery } from '../../shared/delivery-result.js';
 import { logger } from '../../shared/logger.js';
 
@@ -99,7 +99,7 @@ export class StreamingSender {
     chatId: number,
     text: string,
     replyToId?: number,
-    options?: { markAnswered?: boolean },
+    options?: Pick<SendMessageOptions, 'markAnswered' | 'dedupPart'>,
   ): Promise<SentDelivery> {
     return requireSentDelivery(await sendMessageDetailed(chatId, text, replyToId, undefined, options));
   }

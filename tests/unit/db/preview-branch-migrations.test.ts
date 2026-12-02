@@ -80,7 +80,8 @@ describe('upgrading the independent QQ and Telegram migration histories', () => 
       }
     }
 
-    const expectedLedger = start === 'qq' ? [...mergedFiles, oldQQFile].sort() : mergedFiles;
+    // An upgraded deployment can retain the legacy SQL file as well as its ledger entry.
+    const expectedLedger = [...new Set(start === 'qq' ? [...mergedFiles, oldQQFile] : mergedFiles)].sort();
     for (let startup = 1; startup <= 2; startup++) {
       runMigrations(migrations);
       expect(db.prepare('SELECT name FROM _migrations ORDER BY name').pluck().all()).toEqual(expectedLedger);

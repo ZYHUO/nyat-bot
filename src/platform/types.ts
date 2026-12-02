@@ -38,6 +38,8 @@ export type MessageSegment =
 export interface NormalizedMessage {
   /** Preserve explicit edit/forward provenance for host-only command authorization. */
   authorityIneligible?: 'edited' | 'forwarded';
+  /** Transport-marked forward, independently of edit status. */
+  forwarded?: true;
   ref: MessageRef;
   sender: UserRef;
   senderName?: string;

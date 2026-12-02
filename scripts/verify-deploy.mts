@@ -30,6 +30,16 @@ function variants(pattern: string): string[] {
 }
 
 const CHECKS: Array<[string, string]> = [
+  ['插件主人命令入口', 'tryHandlePluginCommand'],
+  ['插件包哈希校验', 'plugin_package_hash_mismatch'],
+  ['MCP JSON-RPC 客户端', 'mcp_rpc_error_'],
+  ['已安装插件工具加载', 'loadInstalledPluginTools'],
+  ['公共插件市场 API', 'createPluginMarketplaceApi'],
+  ['公共插件市场审核存储', 'plugin_market_submissions'],
+  ['公共插件市场主人令牌', 'PLUGIN_MARKETPLACE_ADMIN_TOKEN'],
+  ['公共插件市场 AI 审核门禁', 'plugin_ai_review_required'],
+  ['QQ 主人指派入口', 'tryHandleOneBotAssignmentCommand'],
+  ['QQ 指派发送围栏', 'assertOneBotAssignmentReservation'],
   ['Telegram 群消息前置合并', 'telegram_heart_batch_candidates_total'],
   ['WAIT 到期按代次领取', 'wait_resume_failed_after_claim_total'],
   ['实际请求缓存前缀断点', 'buildClaudeSystem'],
@@ -168,6 +178,7 @@ const CHECKS: Array<[string, string]> = [
   // 在飞上限挡下时 waitIfCooling 的调用方要等一下再试（2026-10-01）：unified-tick 797 次里 794 次
   // llm_failed，skipped 的 coolingForSec 全是 0 —— 是在飞上限而不是冷却。
   ['在飞上限挡下可等待', 'blockedByInFlight'],
+  ['在飞排队顺延', 'llm_inflight_wait_total'],
   ['tick 决策声明可等待', 'tick 是 5 分钟一次的后台决策'],
   // tick 独立 usage（2026-10-01）：与回复链共用 spacebunny 的在飞坑 → 794/797 次 llm_failed。
   ['tick 独立 usage 链', 'tick: { label: "mimo"'],
@@ -241,6 +252,8 @@ CHECKS.push(['OneBot 启动连接', 'OneBot connection state']);
 CHECKS.push(['QQ/Telegram 发送隔离', 'telegram_platform_id_blocked']);
 CHECKS.push(['OneBot 未知送达停止重试', 'failed_delivery_unknown_no_retry']);
 CHECKS.push(['QQ 持久身份映射', 'platform_identity_refs']);
+CHECKS.push(['频道自主发帖（channel-as-chat）', 'unified tick: spoke in channel']);
+CHECKS.push(['日记发布到频道', 'Dream journal published to configured channel']);
 for (const [name, pattern] of CHECKS) {
   if (!variants(pattern).some((v) => bundle.includes(v))) missing.push(`${name} (${pattern})`);
 }

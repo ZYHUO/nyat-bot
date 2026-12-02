@@ -59,7 +59,7 @@ export function initTokenLedger(): void {
   if (_inited) return;
   _inited = true;
   llmEvents.on('result', (e: LlmResultEvent) => {
-    if (e.outcome !== 'ok') return;
+    if (e.outcome === 'error') return;
     const date = utcDate();
     const dimensions = cacheDimensions(e);
     bump(date, dimensions.label, dimensions.usage, 'prompt', e.promptTokens);

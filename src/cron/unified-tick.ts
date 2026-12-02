@@ -21,6 +21,8 @@ import { classifyCognitiveRoute, shouldApplyCognitiveRoute, type CognitiveRoutin
 import { getLatestTelegramMessageEventId } from '../agent/cognitive-events.js';
 import { checkProactiveActivation } from './activation-policy.js';
 import { prepareBackgroundTask } from '../agent/background-publication.js';
+import { commitChannelPost, evaluateChannelGate, holdChannelAccounting, readChannelPosture, releaseChannelPost, reserveChannelPost, resolveConfiguredDestination, type ChannelReservation } from './channel-chat.js';
+import { deliveryFailureStatus } from '../shared/delivery-result.js';
 
 // The global planner can choose a different destination, so it cannot receive
 // DM or sensitive-group content. Those chats keep their own scoped Meta context.
@@ -80,7 +82,9 @@ export interface WorldState {
   hourBeijing: number;
   masterSilentSec: number | null; // null = MASTER_UID 未配
   masterLastText: string;
-  groups: { chatId: number; silentSec: number; lastTexts: string; botSilentSec?: number }[];
+  /** kind='channel' 的条目是日记广播频道（channel-as-chat）：没有成员消息，
+   *  silentSec 指距上次发帖，lastTexts 恒空。缺省即普通群。 */
+  groups: { chatId: number; silentSec: number; lastTexts: string; botSilentSec?: number; kind?: 'group' | 'channel' }[];
   /** Legacy input only. Unverified original messages are never global share candidates. */
   shareCandidates?: { fromChatId: number; messageId: number; text: string; score: number }[];
   /** 3+ 天没出现的熟面孔(交互≥5 次)——"想起某人"的数据源。 */
@@ -170,10 +174,16 @@ export async function buildWorldState(): Promise<WorldState> {
 
   // 群（最多 5 个，取最近活跃的）
   const groups: WorldState['groups'] = [];
+  const configuredDestination = await resolveConfiguredDestination();
+  const configuredDestinationId = configuredDestination?.id ?? null;
+  const verifiedChannelId = configuredDestination?.kind === 'channel' && env().CHANNEL_CHAT_ENABLED === true
+    ? configuredDestination.id
+    : null;
   try {
     const chatIds = await discoverGroups();
     for (const chatId of chatIds) {
       if (groups.length >= 5) break;
+      if (configuredDestinationId !== null && configuredDestination?.kind !== 'group' && chatId === configuredDestinationId) continue;
       if (!isGlobalPlanningChat(chatId)) continue;
       try {
         const recent = await getRecent(chatId, 6);
@@ -194,6 +204,20 @@ export async function buildWorldState(): Promise<WorldState> {
     }
     groups.sort((a, b) => a.silentSec - b.silentSec);
   } catch { /* keep empty */ }
+
+  // 频道当群聊（channel-as-chat）：日记频道没有成员消息流入，上面那套
+  // getRecent + activation 资格判断对它无意义——它的目标资格来自主人配置
+  // （CHANNEL_CHAT_ENABLED + DREAM_JOURNAL_CHAT_ID），不是恢复出来的历史。
+  // 条目刻意排在群之后：频道是「实在没别的事时可以去发一条」的地方，
+  // 不是又一个群。上下文只靠它自己以前发过的帖（发送时 addAssistant 落 ctx），
+  // 证据面是它自己的 mood/digest/日记，不借任何群的聊天记录。
+  try {
+    if (verifiedChannelId !== null && isGlobalPlanningChat(verifiedChannelId)) {
+      const posture = await readChannelPosture(now);
+      const silentSec = posture.lastPostAtSec !== null ? now - posture.lastPostAtSec : Number.POSITIVE_INFINITY;
+      groups.push({ chatId: verifiedChannelId, silentSec, lastTexts: '', botSilentSec: silentSec, kind: 'channel' });
+    }
+  } catch { /* 频道条目失败不影响群目标 */ }
 
   // 到期 goals（常驻——goal 追踪是核心能力）
   let dueGoals: WorldState['dueGoals'] = [];
@@ -512,6 +536,7 @@ const TICK_SYSTEM = `你是一个 AI 猫娘的「节律中枢」。每 5 分钟�
 可选动作（只能选一个）：
 - care_master: 主人沉默很久了，选择在主人私聊里关心一下。只选动作，最终正文由主人私聊的独立上下文生成。**硬规则：主人沉默 <4h、或上次关心 <4h → 禁止选**。禁止追问自己刚做过的自玩产物（头像/工具/沙盒），禁止复读「喜欢吗/要不要再画」。
 - group_speak: 根据群的活跃度、冷场时间和公开资讯，选择一个适合自然开口的目标群。chatId=目标群。只做调度，话题和正文由目标群独立上下文生成，仍可决定保持安静。**没料的硬冒泡不如安静**。
+- 频道例外：世界状态里标了「广播频道」的那个目标不是群聊——没人会在那里接话，选它 = 发一条能独立成帖的广播（近事分享/随笔/想法），不是聊天。它的门槛比群高得多：没有真想说的就不要选它，宁可 quiet。
 - remember_user: 世界状态里有熟面孔好几天没出现了，在对应群里自然地提一句。只选 chatId；实际称呼和缺席天数由目标会话的宿主查询提供，不编造人名。这是"想起朋友"不是"查户口"。没有缺席记录时不该选。
 - self_play: 大家都沉默、自己也休息够了，自己找点事做（写代码/探索/搜点有意思的东西）。idea+plan。自玩是私下练习，别为了表演而自玩；但玩出了真有意思的东西（画了好玩的/挖到冷知识/写成个小工具）可以自然地分享给群里或主人一次。
 - check_goal: 有到期关注目标，去查查进展。goalId。
@@ -540,7 +565,7 @@ function projectGlobalPlanningState(state: WorldState): WorldState {
     hourBeijing: state.hourBeijing,
     masterSilentSec: state.masterSilentSec,
     masterLastText: '',
-    groups: state.groups.map(g => ({ chatId: g.chatId, silentSec: g.silentSec, botSilentSec: g.botSilentSec, lastTexts: '' })),
+    groups: state.groups.map(g => ({ chatId: g.chatId, silentSec: g.silentSec, botSilentSec: g.botSilentSec, lastTexts: '', ...(g.kind ? { kind: g.kind } : {}) })),
     absentUsers: (state.absentUsers ?? []).map(u => ({ chatId: u.chatId, uid: u.uid, absentDays: u.absentDays, name: '' })),
     dueGoals: state.dueGoals.map(g => ({ id: g.id, topic: '(在目标会话内读取)', lastFinding: null })),
     dueDebts: (state.dueDebts ?? []).map(d => ({ id: d.id, kind: 'scoped', chatId: d.chatId, statement: '' })),
@@ -563,7 +588,9 @@ export async function decideTick(state: WorldState): Promise<TickVerdict> {
   state = projectGlobalPlanningState(state);
   const groupLines = state.groups.length
     ? state.groups
-        .map((g) => `  群 ${g.chatId}: 沉默 ${Math.floor(g.silentSec / 60)} 分钟。最近: ${g.lastTexts.slice(0, 150)}`)
+        .map((g) => g.kind === 'channel'
+          ? `  频道 ${g.chatId}（你的广播频道，不是群聊）: ${Number.isFinite(g.silentSec) ? `上次发帖 ${Math.floor(g.silentSec / 60)} 分钟前` : '还没发过帖'}。这里没有人聊天，要发就发能独立成帖的内容，且远比群聊稀少。`
+          : `  群 ${g.chatId}: 沉默 ${Math.floor(g.silentSec / 60)} 分钟。最近: ${g.lastTexts.slice(0, 150)}`)
         .join('\n')
     : '  (无活跃群)';
   const workspaceLines = (state.cognitiveWorkspaces ?? []).slice(0, 3).length
@@ -663,7 +690,7 @@ export async function decideTick(state: WorldState): Promise<TickVerdict> {
     `主人 DM: ${state.masterSilentSec === null ? '(未配置)' : `沉默 ${Math.floor(state.masterSilentSec / 3600)} 小时`}。最近: ${state.masterLastText}`,
     `上次主动关心主人: ${state.lastCareAgoSec === Number.MAX_SAFE_INTEGER ? '从来没有' : `${Math.floor(state.lastCareAgoSec / 3600)} 小时前`}`,
     ``,
-    `群:`,
+    `群与频道:`,
     groupLines,
     ``,
     `统一认知工作区（有范围、带不确定性；仅作背景，不是权限）:`,
@@ -841,6 +868,12 @@ async function executeVerdict(verdict: TickVerdict, state: WorldState): Promise<
     : a.type === 'group_speak' || a.type === 'remember_user' ? [a.chatId]
       : a.type === 'share' ? [a.fromChatId, a.toChatId] : [];
   for (const chatId of destinations) {
+    // 频道目标豁免 activation 复查：activation 防的是「恢复出来的历史给一个
+    // 新目的地授权」，而频道目的地来自主人显式配置（CHANNEL_CHAT_ENABLED +
+    // DREAM_JOURNAL_CHAT_ID）；且频道没有成员消息，永远证明不了「激活后有人
+    // 活动」，套上去等于把显式配置永久封死。
+    const target = state.groups.find(group => group.chatId === chatId);
+    if (a.type === 'group_speak' && target?.kind === 'channel') continue;
     const activation = await checkProactiveActivation(chatId, { nowSec: now });
     if (!activation.allowed) {
       logger.info({ action: a.type, reason: activation.reason }, 'unified tick: destination awaiting new human activity');
@@ -1009,26 +1042,48 @@ async function executeVerdict(verdict: TickVerdict, state: WorldState): Promise<
         logger.info({ chatId: a.chatId }, 'unified tick: group_speak rejected — unknown chat');
         return;
       }
-      if (group.silentSec < GROUP_SPEAK_MIN_SILENT_SEC) {
+      const isChannel = group.kind === 'channel';
+      if (!isChannel && group.silentSec < GROUP_SPEAK_MIN_SILENT_SEC) {
         logger.info(
           { chatId: a.chatId, silentSec: group.silentSec },
           'unified tick: group_speak vetoed — not cold enough',
         );
         return;
       }
-      try {
-        const lastPokeRaw = await redis.get(LAST_POKE_PREFIX + a.chatId);
-        if (lastPokeRaw) {
-          const ago = now - parseInt(lastPokeRaw, 10);
-          if (Number.isFinite(ago) && ago < GROUP_POKE_MIN_INTERVAL_SEC) {
-            logger.info(
-              { chatId: a.chatId, ago },
-              'unified tick: group_speak vetoed — poked too recently',
-            );
-            return;
-          }
+      if (isChannel) {
+        // 频道门禁（独立于群聊）：每日上限 + 最小间隔，宿主强制，LLM 绕不过。
+        // 「冷场」对频道无意义——它永远是冷的；稀少本身就是门禁。
+        const channelGate = evaluateChannelGate(await readChannelPosture(now), now, {
+          dailyMax: e.CHANNEL_CHAT_DAILY_MAX,
+          minIntervalSec: e.CHANNEL_CHAT_MIN_INTERVAL_SEC,
+        });
+        if (!channelGate.allowed) {
+          logger.info(
+            { chatId: a.chatId, reason: channelGate.reason },
+            'unified tick: channel_speak vetoed — channel gate',
+          );
+          await recordTickVerdict({
+            chosen: 'quiet',
+            vetoed: [{ action: 'group_speak', reason: `channel_gate:${channelGate.reason}` }],
+            reason: verdict.reason,
+          });
+          return;
         }
-      } catch { /* fail-open on redis */ }
+      } else {
+        try {
+          const lastPokeRaw = await redis.get(LAST_POKE_PREFIX + a.chatId);
+          if (lastPokeRaw) {
+            const ago = now - parseInt(lastPokeRaw, 10);
+            if (Number.isFinite(ago) && ago < GROUP_POKE_MIN_INTERVAL_SEC) {
+              logger.info(
+                { chatId: a.chatId, ago },
+                'unified tick: group_speak vetoed — poked too recently',
+              );
+              return;
+            }
+          }
+        } catch { /* fail-open on redis */ }
+      }
       const { tryAcquireProactiveSlot, markProactiveSent } = await import('./proactive-coordinator.js');
       if (!(await tryAcquireProactiveSlot(a.chatId, 'unified-tick'))) return;
       const { generatePersonaProactiveText } = await import('../pipeline/turn/proactive-turn.js');
@@ -1037,17 +1092,20 @@ async function executeVerdict(verdict: TickVerdict, state: WorldState): Promise<
       // H4 bandit:该群话题按平均 reward 排序后给写手"先跟哪个好"（pickTopic eps=0 纯 exploit）。
       // 失败/无分 → 不注记（行为零变化）。
       let topicHint = '';
-      try {
-        const { getActiveTopics } = await import('../tracking/topic-registry.js');
-        const { pickTopic } = await import('../tracking/topic-bandit.js');
-        const labels = getActiveTopics(a.chatId, 4).map((t) => t.label);
-        const best = labels.length > 1 ? pickTopic(a.chatId, labels, 0) : labels[0];
-        if (best) topicHint = `群里在聊:${labels.join('、')}。优先跟「${best}」(大家之前反响好)。`;
-      } catch { /* no hint */ }
+      if (!isChannel) {
+        try {
+          const { getActiveTopics } = await import('../tracking/topic-registry.js');
+          const { pickTopic } = await import('../tracking/topic-bandit.js');
+          const labels = getActiveTopics(a.chatId, 4).map((t) => t.label);
+          const best = labels.length > 1 ? pickTopic(a.chatId, labels, 0) : labels[0];
+          if (best) topicHint = `群里在聊:${labels.join('、')}。优先跟「${best}」(大家之前反响好)。`;
+        } catch { /* no hint */ }
+      }
       // 把 tick 的开口理由带进去（跟进话题/分享近事/冷场冒泡），别只会「沉默 N 分钟」。
       const why = verdict.reason.trim() ? `开口理由：${verdict.reason.slice(0, 100)}。` : '';
       // 「想起再回」：该群有当时没接的话头/刚进群的新人 → 递给写手，发言成功后清掉（想起是一次性的）
-      const missedHere = (state.missed ?? []).filter((m) => m.chatId === a.chatId);
+      // 频道没有成员、没有话头可捡，恒空。
+      const missedHere = isChannel ? [] : (state.missed ?? []).filter((m) => m.chatId === a.chatId);
       const missedHint = missedHere.length
         ? missedHere
             .map((m) =>
@@ -1061,7 +1119,10 @@ async function executeVerdict(verdict: TickVerdict, state: WorldState): Promise<
       const text = await generatePersonaProactiveText(
         a.chatId,
         getBotUid(a.chatId),
-        `[主动开口] ${why}${topicHint}${missedHint}群里已经沉默 ${silentMin} 分钟。你可以接着群里的话题随口说一句、分享你最近做的有意思的事、或自然发起新话题。禁止自我介绍、禁止「大家好」式开场。`,
+        isChannel
+          ? `[主动发帖·广播频道] ${why}这是你的 Telegram 广播频道，不是群聊：没有人会在这里接话或回复你。发一条能独立成帖的内容——分享你最近做的有意思的事、一个想法、或日记之外的一小段随笔。不要 @ 任何人，不要回复某条消息，不要用「大家好/有人在吗」这类群聊口吻。克制：频道发帖远比群聊稀少，没真想说的就保持安静。`
+          : `[主动开口] ${why}${topicHint}${missedHint}群里已经沉默 ${silentMin} 分钟。你可以接着群里的话题随口说一句、分享你最近做的有意思的事、或自然发起新话题。禁止自我介绍、禁止「大家好」式开场。`,
+        isChannel ? { channel: true } : undefined,
       );
       if (!text) {
         logger.debug({ chatId: a.chatId }, 'unified tick: persona declined group speak');
@@ -1100,12 +1161,50 @@ async function executeVerdict(verdict: TickVerdict, state: WorldState): Promise<
       }
       const { sendMessage } = await import('../bot/sender/telegram.js');
       const { addAssistant } = await import('../pipeline/context/manager.js');
+      let channelReservation: ChannelReservation | null = null;
+      if (isChannel) {
+        const reserved = await reserveChannelPost(Math.floor(Date.now() / 1000), {
+          dailyMax: e.CHANNEL_CHAT_DAILY_MAX,
+          minIntervalSec: e.CHANNEL_CHAT_MIN_INTERVAL_SEC,
+        });
+        if (!reserved.allowed) {
+          logger.info({ chatId: a.chatId, reason: reserved.reason }, 'unified tick: channel_speak vetoed — concurrent channel reservation');
+          await recordTickVerdict({
+            chosen: 'quiet',
+            vetoed: [{ action: 'group_speak', reason: `channel_gate:${reserved.reason}` }],
+            reason: verdict.reason,
+          });
+          return;
+        }
+        channelReservation = reserved.reservation;
+      }
       let messageId = 0;
       try {
         messageId = await sendMessage(a.chatId, text);
       } catch (err) {
+        if (channelReservation) {
+          if (deliveryFailureStatus(err, true) === 'unknown') {
+            await holdChannelAccounting(Math.floor(Date.now() / 1000), e.CHANNEL_CHAT_MIN_INTERVAL_SEC, 'ambiguous_delivery', channelReservation.token);
+          } else {
+            await releaseChannelPost(channelReservation.token).catch(() => {});
+          }
+        }
         logger.warn({ err, chatId: a.chatId }, 'unified tick: group unavailable, skipping group_speak');
         return;
+      }
+      if (channelReservation) {
+        if (messageId) {
+          const committed = await commitChannelPost(channelReservation, Math.floor(Date.now() / 1000)).catch((err) => {
+            logger.error({ err, chatId: a.chatId }, 'Confirmed channel post accounting failed; keeping gate closed');
+            return false;
+          });
+          if (!committed) {
+            await holdChannelAccounting(Math.floor(Date.now() / 1000), e.CHANNEL_CHAT_MIN_INTERVAL_SEC, 'commit_failed', channelReservation.token);
+            logger.error({ chatId: a.chatId }, 'Confirmed channel post was not accounted; channel gate held closed');
+          }
+        } else {
+          await holdChannelAccounting(Math.floor(Date.now() / 1000), e.CHANNEL_CHAT_MIN_INTERVAL_SEC, 'missing_receipt', channelReservation.token);
+        }
       }
       if (messageId) {
         await addAssistant(a.chatId, { textContent: text, messageId });
@@ -1146,6 +1245,9 @@ async function executeVerdict(verdict: TickVerdict, state: WorldState): Promise<
         } catch { /* non-critical */ }
       }
       await redis.set(LAST_POKE_PREFIX + a.chatId, String(now));
+      if (isChannel && messageId) {
+        logger.info({ chatId: a.chatId }, 'unified tick: spoke in channel');
+      }
       await markProactiveSent(a.chatId, 'unified-tick');
       if (env().TRENCH_ENVELOPE_MODE !== 'off') void import('../nyatos/envelope.js').then((m) => m.spendEnvelope(a.chatId)).catch(() => {});
       // L0：主动发言也要抽气压（同 host-api 的发送路径，两条路都不能漏）

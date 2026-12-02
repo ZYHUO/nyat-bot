@@ -341,7 +341,7 @@ export async function runSleepCycle(): Promise<void> {
       if (env().DREAM_JOURNAL_ENABLED && env().DREAM_JOURNAL_HOOK_SLEEP) {
         try {
           const { tryWriteDreamJournal, nudgeMetaForDream } = await import('./dream-journal.js');
-          const r = await tryWriteDreamJournal({ slot: 'bedtime', force: true });
+          const r = await tryWriteDreamJournal({ slot: 'bedtime', force: true, ...(e.DREAM_JOURNAL_GROUP_TOPICS ? { includeGroupTopics: true } : {}) });
           logger.info({ ...r }, 'Dream journal sleep-edge tryWrite');
           void nudgeMetaForDream('bedtime').catch(() => undefined);
         } catch (err) {
@@ -361,7 +361,7 @@ export async function runSleepCycle(): Promise<void> {
       if (env().DREAM_JOURNAL_ENABLED && env().DREAM_JOURNAL_HOOK_SLEEP) {
         try {
           const { tryWriteDreamJournal, nudgeMetaForDream } = await import('./dream-journal.js');
-          const r = await tryWriteDreamJournal({ slot: 'morning', force: true });
+          const r = await tryWriteDreamJournal({ slot: 'morning', force: true, ...(e.DREAM_JOURNAL_GROUP_TOPICS ? { includeGroupTopics: true } : {}) });
           logger.info({ ...r }, 'Dream journal wake-edge tryWrite');
           void nudgeMetaForDream('morning').catch(() => undefined);
         } catch (err) {

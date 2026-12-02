@@ -21,13 +21,30 @@ export interface CommandIntent {
   kind: 'intercept' | 'llm';
 }
 
+/** Same classification for check-in fact injection and complete delivery. */
+export function isCheckinRequest(raw: string, addressed: boolean): boolean {
+  return /^\/checkin(?:@\w+)?$/i.test(raw.trim())
+    || (addressed && detectCommandIntent(raw)?.cmd === '/checkin');
+}
+
 /** Detect a command intent in a natural-language message, or null. */
-export function detectCommandIntent(raw: string): CommandIntent | null {
+export function detectCommandIntent(raw: string, qq = false): CommandIntent | null {
   const text = (raw || '').trim();
   if (!text || text.startsWith('/')) return null; // slash commands handled elsewhere
   // drop a leading @mention token so "@nyat 签到" → "签到"
   const t = text.replace(/^@\S+\s*/, '').trim();
   if (!t) return null;
+
+  if (qq) {
+    if (/^(?:(?:帮我|请|麻烦你)\s*)?(?:结束|停止|取消)(?:这局|这轮|当前的|这个)?(?:游戏|猜数字)[。！!]?$/u.test(t)) {
+      return { cmd: '/game', arg: 'stop', kind: 'intercept' };
+    }
+    if (/^(?:换|改玩)大冒险[。！!]?$/u.test(t)) return { cmd: '/game', arg: 'dare', kind: 'intercept' };
+    const watch = /^(?:帮我|请)\s*(?:盯一下|关注一下|跟进一下)\s*(.{1,100})$/u.exec(t);
+    if (watch) return { cmd: '/watch', arg: watch[1]!, kind: 'intercept' };
+    const unwish = /^(?:帮我|请)?\s*(?:从心愿单(?:里)?(?:移除|删掉)|心愿单(?:里)?(?:移除|删掉))\s*[「“]?([^」”。！!]{1,24})[」”]?[。！!]?$/u.exec(t);
+    if (unwish && resolveCard(unwish[1]!)) return { cmd: '/wish', arg: `rm ${resolveCard(unwish[1]!)!.name}`, kind: 'intercept' };
+  }
 
   // ── help / 功能 ──
   if (/(?:你(?:都|又)?(?:会|能做|可以做)(?:啥|什么|哪些)|有(?:什么|哪些)功能|功能(?:列表|菜单|介绍)|怎么(?:用|玩)你|^help$)/i.test(t)) {

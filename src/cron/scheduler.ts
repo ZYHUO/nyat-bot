@@ -568,7 +568,7 @@ export function startCronJobs(deps?: CronDeps): void {
           let wrote = false;
           let failed = false;
           for (const sourceChatId of scheduledJournalSources()) {
-            const result = await tryWriteDreamJournal({ slot: inferDreamSlot(), sourceChatId });
+            const result = await tryWriteDreamJournal({ slot: inferDreamSlot(), sourceChatId, ...(env().DREAM_JOURNAL_GROUP_TOPICS ? { includeGroupTopics: true } : {}) });
             wrote ||= result.wrote;
             failed ||= result.reason === 'llm_failed';
           }

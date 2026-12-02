@@ -35,7 +35,11 @@ import {
   shouldRegisterBotCommands,
   shouldWarmMemory,
 } from './startup/side-effects.js';
-import { preloadSkills } from './pipeline/tools/registry.js';
+import { preloadSkills, reloadSkills } from './pipeline/tools/registry.js';
+import { startPluginReloadListener } from './plugins/revision.js';
+import { createPluginMarketplaceApi } from './plugins/marketplace-api.js';
+import { PluginMarketplaceStore } from './plugins/marketplace-store.js';
+import { loadBuiltinMarketplaceBundles, seedBuiltinMarketplace } from './plugins/marketplace-seed.js';
 import { startMetaLoop, stopMetaLoop, drainMetaLoop, isMetaLoopRunning } from './meta/index.js';
 import { startCodeActWorker, closeCodeActWorker } from './subagent/index.js';
 import { getSandboxCapability } from './sandbox/terminal.js';
@@ -94,11 +98,14 @@ async function main(): Promise<void> {
   startDynamicLogLevel();
 
   // 1.5 Preload external skills
-  void preloadSkills();
+  void preloadSkills().catch(error => { logger.error({ err: error }, 'Skill preload failed'); });
 
   // 2. Connect Redis
   const redis = getRedis();
   await redis.connect();
+  const stopPluginReloadListener = config.PLUGIN_SYSTEM_ENABLED
+    ? startPluginReloadListener(() => reloadSkills())
+    : () => {};
   let nyatDbForReadiness: NyatDbHandle | null = null;
   const readiness = config.READINESS_ENABLED ? new StartupReadiness({
     ownership, cronEnabled: config.CRON_ENABLED, metaEnabled: config.META_SUBAGENT_ENABLED,
@@ -371,6 +378,39 @@ async function main(): Promise<void> {
   app.route('/monitor/api', monitorApi);
   app.use('/monitor/*', serveStatic({ root: './' }));
 
+  // Public plugin marketplace is opt-in and independent from local plugin admin.
+  // Anyone may browse/submit; publishing still requires AI + owner approval.
+  if (config.PLUGIN_MARKETPLACE_ENABLED) {
+    const marketStore = new PluginMarketplaceStore(getDb());
+    try {
+      const seeded = seedBuiltinMarketplace(marketStore, loadBuiltinMarketplaceBundles());
+      if (seeded > 0) logger.info({ seeded }, 'Plugin marketplace builtins published');
+    } catch (err) {
+      logger.warn({ err }, 'Plugin marketplace builtin seed failed');
+    }
+    const marketApi = createPluginMarketplaceApi({
+      store: marketStore,
+      redis,
+      bot,
+      config: {
+        enabled: true,
+        adminToken: config.PLUGIN_MARKETPLACE_ADMIN_TOKEN,
+        submitRatePerHour: config.PLUGIN_MARKETPLACE_SUBMIT_RATE_PER_HOUR,
+        publicOrigin: config.PLUGIN_MARKETPLACE_PUBLIC_ORIGIN,
+      },
+    });
+    app.route('/', marketApi);
+    app.get('/market', (c) => c.redirect('/market/'));
+    app.get('/market/admin', (c) => c.redirect('/market/admin.html'));
+    app.get('/market/admin/', (c) => c.redirect('/market/admin.html'));
+    app.use('/market/*', async (c, next) => {
+      c.header('Content-Security-Policy', "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'");
+      await next();
+    });
+    app.use('/market/*', serveStatic({ root: './web' }));
+    logger.info('Public plugin marketplace enabled at /market/');
+  }
+
   if (ownership.botIngress && config.WEBHOOK_URL && config.WEBHOOK_SECRET) {
     // Webhook endpoint for Telegram
     app.post('/webhook', async (c) => {
@@ -524,6 +564,12 @@ async function main(): Promise<void> {
       // token 记账最后 flush 一次(别丢最后一分钟的账),需在 closeDb 之前。
       try { const { stopTokenLedger } = await import('./metrics/token-ledger.js'); stopTokenLedger(); } catch { /* non-critical */ }
       try { const { stopSocialLedger } = await import('./metrics/social-ledger.js'); stopSocialLedger(); } catch { /* non-critical */ }
+      step('plugins');
+      stopPluginReloadListener();
+      try {
+        const { disposeInstalledPluginTools } = await import('./plugins/runtime.js');
+        await disposeInstalledPluginTools();
+      } catch (err) { logger.warn({ err }, 'Plugin disposal during shutdown failed'); }
       step('redis+db');
       await closeRedis();
       closeDb();

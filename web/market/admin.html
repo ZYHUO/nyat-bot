@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="robots" content="noindex">
+  <title>所有者审核 — NyatBot 市场</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="shared.js" defer></script>
+  <script src="admin.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳转到主要内容</a>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" href="/market/" aria-label="NyatBot 插件市场首页">
+        <span class="brand-mark" aria-hidden="true">N/</span>
+        <span class="brand-name">nyatbot <span class="brand-slash">/</span> 市场</span>
+      </a>
+      <nav class="site-nav" aria-label="市场导航">
+        <a class="nav-link" href="/market/">浏览</a>
+        <a class="nav-link" href="submit.html">提交</a>
+        <a class="nav-link is-active" href="admin.html" aria-current="page">管理</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-content" class="shell page-main">
+    <section id="admin-login" class="login-shell" aria-labelledby="admin-login-title">
+      <div class="login-card">
+        <span class="login-mark" aria-hidden="true">N/</span>
+        <p class="eyebrow">受限访问</p><h1 id="admin-login-title">所有者审核</h1>
+        <p class="page-lede">使用市场管理员令牌登录，以审核提交并批准发布。</p>
+        <form id="admin-login-form">
+          <div class="field"><label for="admin-token">管理员令牌</label><input id="admin-token" type="password" autocomplete="current-password" spellcheck="false" required></div>
+          <div id="admin-login-error" class="notice notice--danger" role="alert" hidden><p id="admin-login-error-text"></p></div>
+          <button id="admin-login-button" class="button button--primary button--full" type="submit">登录</button>
+        </form>
+        <p class="login-help">该令牌仅发送到此同源的管理端点，本页面不会存储它。</p>
+      </div>
+    </section>
+    <section id="admin-queue" hidden aria-labelledby="admin-queue-title">
+      <div class="admin-heading">
+        <div><p class="eyebrow">市场运营</p><h1 id="admin-queue-title">提交队列</h1><p class="page-lede">查看自动检查结果，检查插件包，并做出最终的所有者决定。</p></div>
+        <button id="admin-logout" class="button button--quiet" type="button">退出登录</button>
+      </div>
+      <div class="queue-toolbar">
+        <div class="field field--inline">
+          <label for="admin-status-filter">状态</label>
+          <select id="admin-status-filter">
+            <option value="all">全部提交</option><option value="reviewing">审核中</option><option value="pending_owner">等待所有者处理</option><option value="approved">已批准</option><option value="rejected">已拒绝</option><option value="review_failed">审核失败</option>
+          </select>
+        </div>
+        <div class="queue-toolbar-right">
+          <p id="admin-queue-count" class="result-meta" aria-live="polite">0 个提交</p>
+          <button id="admin-refresh" class="button button--secondary button--small" type="button">刷新</button>
+        </div>
+      </div>
+      <div id="admin-queue-error" class="notice notice--danger error-panel" role="alert" hidden>
+        <div><strong>队列暂不可用</strong><p id="admin-queue-error-text"></p></div>
+        <button id="admin-queue-retry" class="button button--secondary button--small" type="button">重试</button>
+      </div>
+      <div id="admin-queue-loading" class="queue-loading" aria-hidden="true">
+        <div class="queue-row queue-row--skeleton"><span class="skeleton"></span><span class="skeleton skeleton--short"></span><span class="skeleton skeleton--short"></span><span class="skeleton"></span></div>
+        <div class="queue-row queue-row--skeleton"><span class="skeleton"></span><span class="skeleton skeleton--short"></span><span class="skeleton skeleton--short"></span><span class="skeleton"></span></div>
+        <div class="queue-row queue-row--skeleton"><span class="skeleton"></span><span class="skeleton skeleton--short"></span><span class="skeleton skeleton--short"></span><span class="skeleton"></span></div>
+      </div>
+      <div class="queue-table-head" aria-hidden="true"><span>提交</span><span>状态</span><span>AI 决定</span><span>提交时间</span><span></span></div>
+      <div id="admin-queue-list" class="queue-list" aria-busy="true"></div>
+      <div id="admin-load-more-wrap" class="load-more-wrap" hidden><button id="admin-load-more" class="button button--secondary" type="button">加载更多</button></div>
+      <div id="admin-queue-empty" class="empty-state" hidden><span class="empty-mark" aria-hidden="true">N/</span><h2>暂无待审核内容</h2><p id="admin-queue-empty-text">队列中暂无提交。</p></div>
+    </section>
+  </main>
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="false"></div>
+  <dialog id="admin-detail-dialog" class="dialog dialog--wide dialog--review" aria-labelledby="admin-detail-title">
+    <div class="dialog-header">
+      <div class="dialog-heading"><p class="eyebrow">提交审核</p><h2 id="admin-detail-title">提交审核</h2><div id="admin-detail-badges" class="badge-row"></div></div>
+      <button class="icon-button" type="button" data-close-dialog aria-label="关闭提交审核">×</button>
+    </div>
+    <div class="dialog-body">
+      <div id="admin-detail-loading" class="dialog-state"><span class="spinner" aria-hidden="true"></span><p>正在加载提交…</p></div>
+      <div id="admin-detail-error" class="dialog-state notice notice--danger" role="alert" hidden><p id="admin-detail-error-text"></p><button id="admin-detail-retry" class="button button--secondary button--small" type="button">重试</button></div>
+      <div id="admin-detail-content" hidden>
+        <p id="admin-detail-description" class="detail-description"></p><dl id="admin-detail-facts" class="fact-grid"></dl>
+        <section class="detail-section">
+          <div class="section-heading-row"><h3>确定性校验</h3><span class="section-label">非 AI 检查</span></div>
+          <p id="admin-deterministic-empty" class="section-help">未发现确定性问题。</p><ul id="admin-deterministic-issues" class="issue-list"></ul>
+        </section>
+        <section class="detail-section">
+          <h3>AI 审核</h3><p id="admin-ai-review-empty" class="section-help">AI 审核尚不可用。</p>
+          <div id="admin-ai-review" class="ai-review" hidden>
+            <div class="ai-review-meta"><span id="admin-ai-decision" class="decision-value"></span><span id="admin-ai-risk" class="risk-value"></span></div>
+            <p id="admin-ai-summary-text" class="ai-summary"></p><ul id="admin-ai-reasons" class="issue-list"></ul>
+          </div>
+        </section>
+        <section id="admin-existing-owner-note" class="detail-callout" hidden><h3>现有所有者备注</h3><p id="admin-existing-owner-note-text"></p></section>
+        <section class="detail-section">
+          <div class="section-heading-row"><h3>包 JSON</h3><span class="section-label">只读</span></div>
+          <pre id="admin-package-json" class="package-json" tabindex="0"></pre>
+        </section>
+      </div>
+    </div>
+    <div class="dialog-footer dialog-footer--review">
+      <button class="button button--quiet" type="button" data-close-dialog>关闭</button>
+      <div id="admin-detail-actions" class="review-actions" hidden>
+        <div id="admin-note-field" class="review-note"><label for="admin-note">所有者备注</label><textarea id="admin-note" rows="3" placeholder="批准时可选，拒绝时必填"></textarea></div>
+        <div id="admin-owner-actions" class="review-button-row"><button id="admin-reject" class="button button--danger" type="button">拒绝</button><button id="admin-approve" class="button button--primary" type="button">批准</button></div>
+        <button id="admin-retry-ai" class="button button--secondary" type="button" hidden>重试 AI 审核</button>
+        <p id="admin-action-error" class="action-error" role="alert" hidden><span id="admin-action-error-text"></span></p>
+      </div>
+    </div>
+  </dialog>
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <p>NyatBot 插件市场</p>
+      <p>所有者决定由后端审计。本界面不会存储管理员令牌。</p>
+    </div>
+  </footer>
+
+</body>
+</html>

@@ -31,6 +31,11 @@ export const aiSection = {
   // 默认 2：多数账号的并发上限在 2-4，取 2 保守但不会把链序列化到一个。
   // 调大 = 更多并发（更快，但容易撞上限）；调小 = 更拖屈。
   AI_MAX_INFLIGHT_PER_MODEL: z.coerce.number().int().min(1).max(16).default(2),
+  // reply 链被在飞上限挡下时，最长排队等待（秒，允许小数方便测试）。
+  // 在飞挡下不是 provider 故障——占坑的请求跑完就放，所以回复链宁可排队
+  // 顺延几秒也不能把用户回复直接丢掉（见 src/ai/fallback.ts 的排队顺延）。
+  // 0 = 关闭顺延，恢复旧行为（被挡下立刻抛 AI_ALL_FAILED）。
+  AI_INFLIGHT_WAIT_MAX_SEC: z.coerce.number().min(0).max(120).default(20),
   // Atomic expiring leases reserve at least one slot for user-facing calls.
   // Off preserves the legacy admission policy; heartbeat tasks supply background context.
   AI_WORKLOAD_BUDGET_ENABLED: booleanFromEnv.default(false),

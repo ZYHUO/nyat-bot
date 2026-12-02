@@ -23,9 +23,24 @@ import type { FormattedMessage } from '../shared/types.js';
 import { digestBelongsToChat, isDigestSourceChatId } from '../meta/digest-scope.js';
 import type { DigestReadScope } from '../meta/digest-scope.js';
 import { effectiveJournalConfig } from '../admin/business-config.js';
+import { commitChannelPost, holdChannelAccounting, releaseChannelPost, reserveChannelPost } from './channel-chat.js';
+import type { ChannelReservationResult } from './channel-chat.js';
+import { deliveryFailureStatus } from '../shared/delivery-result.js';
 import { isPlatformInternalId } from '../platform/identity-store.js';
 
 export type DreamSlot = 'morning' | 'bedtime' | 'free';
+
+class DreamJournalAccountingError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : 'dream_journal_accounting_failed', { cause });
+    this.name = 'DreamJournalAccountingError';
+  }
+}
+
+async function holdJournalAccounting(...args: Parameters<typeof holdChannelAccounting>): Promise<void> {
+  try { await holdChannelAccounting(...args); }
+  catch (error) { throw new DreamJournalAccountingError(error); }
+}
 
 function todayStamp(d = new Date()): string {
   const fmt = new Intl.DateTimeFormat('en-CA', {
@@ -381,21 +396,53 @@ export function parseDiaryDecision(raw: string): {
 
 export type DreamJournalRunResult = { path: string | null; reason: string };
 
+interface DreamJournalOptions {
+  slot?: DreamSlot;
+  sourceChatId?: number;
+  /** Trusted background caller only; never enable for user/Meta APIs. */
+  includeGroupTopics?: boolean;
+}
+
 const journalInFlight = new Set<number>();
 
-async function runDreamJournalInner(opts?: { slot?: DreamSlot; sourceChatId?: number }): Promise<DreamJournalRunResult> {
+async function runDreamJournalInner(opts?: DreamJournalOptions): Promise<DreamJournalRunResult> {
   const sourceChatId = resolveJournalSource(opts?.sourceChatId);
   if (sourceChatId === undefined) return { path: null, reason: 'missing_source_chat' };
   if (journalInFlight.has(sourceChatId)) return { path: null, reason: 'in_flight' };
   journalInFlight.add(sourceChatId);
   try {
-    return await runDreamJournalAttempt({ ...opts, sourceChatId });
+    const groupTopicMode = env().DREAM_JOURNAL_GROUP_TOPICS === true;
+    const groupTopics = opts?.includeGroupTopics === true && groupTopicMode && sourceChatId === env().MASTER_UID
+      ? await import('./journal-group-topics.js').then(({ listJournalGroupTopics }) => listJournalGroupTopics(
+        shanghaiDayStartSec(todayStamp()), Math.floor(Date.now() / 1000), normalizeJournalChatId(env().DREAM_JOURNAL_CHAT_ID),
+      )).catch(() => [] as string[]) : [];
+    if (groupTopics.length > 0) {
+      // Group-topic output is channel-safe and intentionally excludes private
+      // evidence. Run it as a companion, never as a replacement for the scoped
+      // private journal. Accounting failures are not optional: run the private
+      // journal, then surface them so the channel gate cannot silently reopen.
+      let companionAccountingError: DreamJournalAccountingError | undefined;
+      try {
+        await runDreamJournalAttempt({ ...opts, sourceChatId }, groupTopics, false);
+      } catch (err) {
+        if (err instanceof DreamJournalAccountingError) companionAccountingError = err;
+        else logger.warn({ err, sourceChatId }, 'Optional dream-journal group companion failed; continuing private journal');
+      }
+      const privateResult = await runDreamJournalAttempt({ ...opts, sourceChatId }, [], true);
+      if (companionAccountingError) throw companionAccountingError;
+      return privateResult;
+    }
+    return await runDreamJournalAttempt({ ...opts, sourceChatId }, [], groupTopicMode);
   } finally {
     journalInFlight.delete(sourceChatId);
   }
 }
 
-async function runDreamJournalAttempt(opts?: { slot?: DreamSlot; sourceChatId?: number }): Promise<DreamJournalRunResult> {
+async function runDreamJournalAttempt(
+  opts: DreamJournalOptions | undefined,
+  groupTopics: string[],
+  suppressConfiguredChannelPublish: boolean,
+): Promise<DreamJournalRunResult> {
   const slot: DreamSlot = opts?.slot ?? 'free';
   const sourceChatId = resolveJournalSource(opts?.sourceChatId);
   if (sourceChatId === undefined) return { path: null, reason: 'missing_source_chat' };
@@ -403,22 +450,31 @@ async function runDreamJournalAttempt(opts?: { slot?: DreamSlot; sourceChatId?: 
   if (!config.settings.enabled) return { path: null, reason: 'disabled' };
   const day = todayStamp();
   const clock = shanghaiClock();
-  const outPath = dreamJournalPath(day, { sourceChatId });
+  const fromTopics = groupTopics.length > 0;
+  // The channel journal is not private-chat memory, even on later manual calls or opt-out.
+  const outPath = fromTopics ? join(env().DREAM_JOURNAL_DIR, 'group-topics', `${day}.md`)
+    : dreamJournalPath(day, { sourceChatId });
+  const header = fromTopics ? '<!-- nyatbot-journal-group-topics:v1 -->' : journalSourceHeader(sourceChatId);
   await mkdir(dirname(outPath), { recursive: true });
-
-  const [evidence, digests] = await Promise.all([loadChatEvidence(day, sourceChatId), loadDigestContext(sourceChatId)]);
+  const [evidence, digests] = fromTopics ? [{ text: '', msgCount: 0 }, '']
+    : await Promise.all([loadChatEvidence(day, sourceChatId), loadDigestContext(sourceChatId)]);
+  const groupContext = groupTopics.length ? `
+## 今日群聊话题类别（无原文、无群名）
+${groupTopics.join('、')}
+可以自行挑选其中一个或几个，写本喵对话题的感受，也可以不用。只能写话题本身，不得把类别展开
+成具体人物、群名、原话、谁做了什么等未经证实的细节，也不要把它写成私聊中发生的事。
+` : '';
 
   let existing = '';
   try {
     const document = await readFile(outPath, 'utf8');
-    const scoped = scopedJournalBody(document, sourceChatId);
-    if (scoped === null) return { path: null, reason: 'unverified_existing_source' };
-    existing = scoped;
+    if (!document.startsWith(`${header}\n`)) return { path: null, reason: 'unverified_existing_source' };
+    existing = document.slice(header.length + 1);
   } catch {
     existing = '';
   }
 
-  if (evidence.msgCount === 0 && !existing) {
+  if (evidence.msgCount === 0 && !existing && !fromTopics) {
     logger.info({ day, slot }, 'Dream journal: no evidence, skip');
     return { path: null, reason: 'no_evidence' };
   }
@@ -428,21 +484,22 @@ async function runDreamJournalAttempt(opts?: { slot?: DreamSlot; sourceChatId?: 
     const result = await callWithFallback({
       usage: env().DREAM_JOURNAL_USAGE,
       messages: [
-        { role: 'system', content: DIARY_SYSTEM },
+        { role: 'system', content: DIARY_SYSTEM + (groupContext
+          ? '\n可把单独列出的匿名话题类别作为随笔灵感；它们只证明有这些话题，不能推断具体人或事。' : '') },
         {
           role: 'user',
           content: `日期: ${day}（上海）现在 ${clock}
 时段: ${slotLabel(slot)}（${slot}）
 ${slotGuidance(slot)}
 偏好此时写，但你可以 SKIP。
-来源会话: ${sourceChatId}（只使用本会话资料，不混入其他群或私聊）
 今日已有日记段落数: ${(existing.match(/^## /gm) ?? []).length}
-
-## 真实聊天记录（唯一事实来源，共 ${evidence.msgCount} 条）
+${fromTopics ? groupContext : `
+来源会话: ${sourceChatId}（以下聊天记录只来自本会话）
+## 本会话聊天记录（具体事实的唯一来源，共 ${evidence.msgCount} 条）
 ${evidence.text.slice(0, 12000)}
 
 ## Meta digests（仅供参考，不可当事实）
-${digests}
+${digests}`}
 
 ## 已有日记（勿重复；可衔接情绪）
 ${existing.slice(0, 2500) || '(空)'}
@@ -456,7 +513,7 @@ ${existing.slice(0, 2500) || '(空)'}
     });
     rawOut = (result.content ?? '').trim();
     logger.info(
-      { day, slot, label: result.label, model: result.model, chars: rawOut.length },
+      { day, slot, label: result.label, model: result.model, chars: rawOut.length, groupTopicCount: groupTopics.length },
       'Dream journal LLM ok',
     );
   } catch (err) {
@@ -491,11 +548,12 @@ ${existing.slice(0, 2500) || '(空)'}
   const heading = `## ${clock} · ${slotLabel(slot)}`;
   const chunk = `${heading}\n\n${body}\n`;
   const current = effectiveJournalConfig(sourceChatId);
-  if (!current.settings.enabled || current.revision !== config.revision) {
+  if (!current.settings.enabled || current.revision !== config.revision
+    || (fromTopics && (!env().DREAM_JOURNAL_GROUP_TOPICS || env().MASTER_UID !== sourceChatId))) {
     return { path: null, reason: 'configuration_changed' };
   }
   if (!existing.trim()) {
-    await writeFile(outPath, `${journalSourceHeader(sourceChatId)}\n# ${day}\n\n${chunk}\n`, 'utf8');
+    await writeFile(outPath, `${header}\n# ${day}\n\n${chunk}\n`, 'utf8');
   } else {
     const sep = existing.endsWith('\n') ? '\n' : '\n\n';
     await appendFile(outPath, `${sep}${chunk}\n`, 'utf8');
@@ -523,7 +581,11 @@ ${existing.slice(0, 2500) || '(空)'}
   const postText = `📔 ${day} ${clock}（${slotLabel(slot)}）\n\n${body.slice(0, 3500)}`;
 
   const publish = effectiveJournalConfig(sourceChatId);
-  if (publish.settings.enabled && publish.settings.publishToSource && publish.revision === config.revision) {
+  const configuredChannelId = normalizeJournalChatId(env().DREAM_JOURNAL_CHAT_ID);
+  const sourceIsConfiguredChannel = configuredChannelId !== 0 && sourceChatId === configuredChannelId;
+  // The configured channel is always gated, even when deterministic publishing is off.
+  const skipDirectSourcePublish = sourceIsConfiguredChannel;
+  if (!fromTopics && !skipDirectSourcePublish && publish.settings.enabled && publish.settings.publishToSource && publish.revision === config.revision) {
     try {
       await sendMessage(sourceChatId, postText);
       logger.info({ channelId: sourceChatId, slot }, 'Dream journal posted to channel');
@@ -532,10 +594,62 @@ ${existing.slice(0, 2500) || '(空)'}
     }
   }
 
+  // 主人配置的确定性发布：把这一段发到 DREAM_JOURNAL_CHAT_ID 的频道。
+  // 与上面的 publishToSource（只发回来源会话）是两条独立的路：来源是主人 DM
+  // 时 publishToSource 不触发，日记就只落本地文件——2026-11-15 23:00 那篇就是
+  // 这样没发出去的。这里与自主发言共用同一个原子频道预订，避免两条路径
+  // 同时通过门禁；预订成功后发送，失败释放，成功提交计数。
+  if (!suppressConfiguredChannelPublish && env().DREAM_JOURNAL_PUBLISH_CHANNEL === true
+    && (!fromTopics || (env().DREAM_JOURNAL_GROUP_TOPICS && env().MASTER_UID === sourceChatId
+      && publish.settings.enabled && publish.revision === config.revision))) {
+    const channelId = configuredChannelId;
+    if (channelId !== 0) {
+      let reserved: ChannelReservationResult;
+      try {
+        reserved = await reserveChannelPost(Math.floor(Date.now() / 1000), {
+          dailyMax: env().CHANNEL_CHAT_DAILY_MAX,
+          minIntervalSec: env().CHANNEL_CHAT_MIN_INTERVAL_SEC,
+        });
+      } catch (err) {
+        logger.warn({ err, channelId }, 'Dream journal channel reservation failed');
+        return { path: outPath, reason: 'wrote' };
+      }
+      if (!reserved.allowed) {
+        logger.info({ channelId, slot, reason: reserved.reason }, 'Dream journal channel publish skipped by channel gate');
+      } else {
+        let messageId = 0;
+        try {
+          messageId = await sendMessage(channelId, postText);
+          logger.info({ channelId, slot }, 'Dream journal published to configured channel');
+        } catch (err) {
+          if (deliveryFailureStatus(err, true) === 'unknown') {
+            await holdJournalAccounting(Math.floor(Date.now() / 1000), env().CHANNEL_CHAT_MIN_INTERVAL_SEC, 'ambiguous_delivery', reserved.reservation.token);
+          } else {
+            await releaseChannelPost(reserved.reservation.token).catch(() => {});
+          }
+          logger.warn({ err, channelId }, 'Dream journal channel publish failed');
+          return { path: outPath, reason: 'wrote' };
+        }
+        if (messageId) {
+          const committed = await commitChannelPost(reserved.reservation, Math.floor(Date.now() / 1000)).catch((err) => {
+            logger.error({ err, channelId }, 'Confirmed dream-journal post accounting failed; keeping gate closed');
+            return false;
+          });
+          if (!committed) {
+            await holdJournalAccounting(Math.floor(Date.now() / 1000), env().CHANNEL_CHAT_MIN_INTERVAL_SEC, 'commit_failed', reserved.reservation.token);
+            logger.error({ channelId }, 'Confirmed dream-journal post was not accounted; channel gate held closed');
+          }
+        } else {
+          await holdJournalAccounting(Math.floor(Date.now() / 1000), env().CHANNEL_CHAT_MIN_INTERVAL_SEC, 'missing_receipt', reserved.reservation.token);
+        }
+      }
+    }
+  }
+
   return { path: outPath, reason: 'wrote' };
 }
 
-export async function runDreamJournal(opts?: { slot?: DreamSlot; sourceChatId?: number }): Promise<string | null> {
+export async function runDreamJournal(opts?: DreamJournalOptions): Promise<string | null> {
   return (await runDreamJournalInner(opts)).path;
 }
 
@@ -613,6 +727,7 @@ export async function nudgeMetaForDream(slot?: DreamSlot | string): Promise<bool
 export async function tryWriteDreamJournal(opts?: {
   slot?: DreamSlot | string;
   sourceChatId?: number;
+  includeGroupTopics?: boolean;
   /** Skip Redis cooldown (cron/tests). */
   force?: boolean;
 }): Promise<{ wrote: boolean; path: string | null; slot: DreamSlot; reason?: string }> {
@@ -640,7 +755,7 @@ export async function tryWriteDreamJournal(opts?: {
     }
   }
 
-  const result = await runDreamJournalInner({ slot, sourceChatId });
+  const result = await runDreamJournalInner({ slot, sourceChatId, includeGroupTopics: opts?.includeGroupTopics });
   return {
     wrote: !!result.path,
     path: result.path,

@@ -95,7 +95,7 @@ describe('OneBot runtime request and ingress integration', () => {
   it('routes a real owner assignment through the authenticated socket to a separate target task once', async () => {
     Object.assign(f.config, { QQ_ASSIGNMENTS_ENABLED: true, QQ_ASSIGNMENT_GROUP_IDS: '123', ONEBOT_ALLOWED_GROUP_IDS: '123' });
     await ready();
-    const command = '/qq_assign {"target":"123","mode":"once","text":"合成公开问候"}';
+    const command = '帮我去「目录合成群」说一声：合成公开问候';
     emit(messageEvent(401, command));
     await vi.waitFor(() => expect(f.enqueue).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => expect(sent()).toHaveLength(1));
@@ -114,7 +114,7 @@ describe('OneBot runtime request and ingress integration', () => {
   it('consumes marked edited commands without queueing work or treating them as model authorization', async () => {
     Object.assign(f.config, { QQ_ASSIGNMENTS_ENABLED: true, QQ_ASSIGNMENT_GROUP_IDS: '123', ONEBOT_ALLOWED_GROUP_IDS: '123' });
     await ready();
-    emit(messageEvent(410, '/qq_assign {"target":"123","mode":"once"}', 99, { edited_at: 1 }));
+    emit(messageEvent(410, '帮我去「目录合成群」说一声：合成公开问候', 99, { edited_at: 1 }));
     await vi.waitFor(() => expect(sent()).toHaveLength(1));
     expect(f.enqueue).not.toHaveBeenCalled(); expect(f.core).not.toHaveBeenCalled();
   });
@@ -145,12 +145,12 @@ describe('OneBot runtime request and ingress integration', () => {
     await ready(); emit(requestEvent());
     await vi.waitFor(() => expect(row()?.status).toBe('pending'));
     const id = row()!.id;
-    emit(messageEvent(1, '/qqrequests'));
+    emit(messageEvent(1, '看一下待审核的 QQ 申请'));
     await vi.waitFor(() => expect(sent()).toHaveLength(1));
     expect(sent()[0]!.params['user_id']).toBe(99);
     expect(JSON.stringify(sent()[0]!.params)).toContain(id);
     expect(JSON.stringify(sent()[0]!.params)).not.toContain('opaque-capability');
-    emit(messageEvent(2, `/qqapprove ${id}`));
+    emit(messageEvent(2, `通过申请 ${id}`));
     await vi.waitFor(() => expect(row()?.status).toBe('approved'));
     await vi.waitFor(() => expect(sent()).toHaveLength(2));
     expect(requests.filter(request => request.action === 'set_friend_add_request')).toEqual([
@@ -163,7 +163,7 @@ describe('OneBot runtime request and ingress integration', () => {
   });
 
   it('consumes unauthorized audit commands but routes ordinary allowed messages into cognition once', async () => {
-    await ready(); emit(messageEvent(10, '/qqrequests', 88));
+    await ready(); emit(messageEvent(10, '看一下待审核的 QQ 申请', 88));
     emit(messageEvent(11, '普通消息', 88)); emit(messageEvent(11, '普通消息', 88));
     await vi.waitFor(() => expect(f.core).toHaveBeenCalledOnce());
     expect(sent()).toHaveLength(0);
@@ -178,10 +178,10 @@ describe('OneBot runtime request and ingress integration', () => {
   it('persists an unknown approval and refuses a second automatic attempt', async () => {
     omitDecisionAck = true; await ready(); emit(requestEvent());
     await vi.waitFor(() => expect(row()?.status).toBe('pending'));
-    const id = row()!.id; emit(messageEvent(20, `/qqapprove ${id}`));
+    const id = row()!.id; emit(messageEvent(20, `通过申请 ${id}`));
     await vi.waitFor(() => expect(row()?.status).toBe('unknown'));
     await vi.waitFor(() => expect(sent()).toHaveLength(1));
-    emit(messageEvent(21, `/qqapprove ${id}`));
+    emit(messageEvent(21, `通过申请 ${id}`));
     await vi.waitFor(() => expect(sent()).toHaveLength(2));
     expect(requests.filter(request => request.action === 'set_friend_add_request')).toHaveLength(1);
     expect(JSON.stringify(sent())).not.toContain('opaque-capability');

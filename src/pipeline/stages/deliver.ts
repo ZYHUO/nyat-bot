@@ -5,12 +5,13 @@
 // ────────────────────────────────────────
 
 import type { ChatJob, FormattedMessage, JudgeResult, ReplyPath } from "../../shared/types.js";
-import { DeliveryError, deliveryFailureStatus, type ConfirmedDeliveryPart } from '../../shared/delivery-result.js';
+import { DeliveryError, deliveryErrorRouteStatus, deliveryFailureStatus, type ConfirmedDeliveryPart } from '../../shared/delivery-result.js';
 import { getRecent, addAssistant } from "../context/manager.js";
 import { retrieveContext } from "../context/retriever.js";
 import { runWriterRoute } from "../multiagent/writer-selector.js";
 import { isMultiAgentChat } from "../multiagent/flags.js";
 import { calculateTypingDelay, type SegmenterConfig } from "../reply/segmenter.js";
+import { isCheckinRequest } from '../nl-commands.js';
 import { sampleHumanDelay } from "../reply/latency-model.js";
 import {
   calculateReadDelay,
@@ -508,6 +509,8 @@ export async function generateAndSendReplies(args: {
         }
       : undefined;
     const turnCallOpts = { ...(baseTurnCallOpts ?? {}), isAddressed: isAddressedForCommands };
+    // Keep the model's check-in text, even when the model chooses several short bubbles.
+    const checkinReply = isCheckinRequest(formatted.textContent ?? '', isAddressedForCommands);
     const genStartMs = Date.now();
     // Multi-Agent:flag + 灰度群命中时走编排器(Router+专家并行+Writer),否则原写手。
     // 路由接缝抽到 writer-selector.ts(可单测);两者返回同型 ReplyResult,下游不变。
@@ -843,7 +846,7 @@ export async function generateAndSendReplies(args: {
 
     // ── Humanizer: thinking interjection (insert between 1st and 2nd segments) ──
     // Skip for DM — users expect instant response in private chat
-    const thinkingResult = agencyReplyTransport || isDmChat
+    const thinkingResult = checkinReply || agencyReplyTransport || isDmChat
       ? { shouldInsert: false, text: '' }
       : decideThinkingInterjection(totalReplyLength, replies.length, humanizerConfig);
     if (thinkingResult.shouldInsert && replies.length >= 2) {
@@ -882,7 +885,7 @@ export async function generateAndSendReplies(args: {
       // Skip for DM — users expect instant response in private chat.
       // 前缀**不带引用**:真人"嗯"一声只是占位,quote 由正文自己决定 ——
       // 否则同一条消息被"嗯"和正文各 reply 一次,非常机器人。
-      if (replyIdx === 0 && !isDmChat && ackPrefix.shouldSend && ackPrefix.prefix) {
+      if (!checkinReply && replyIdx === 0 && !isDmChat && ackPrefix.shouldSend && ackPrefix.prefix) {
         await sendChatAction(job.chatId, 'typing', formatted.messageThreadId);
         const ackDelay = humanizerConfig?.jitterEnabled !== false
           ? applyJitter(1.0, humanizerConfig?.jitterFactor ?? 0.2)
@@ -908,13 +911,13 @@ export async function generateAndSendReplies(args: {
       // ── Humanizer: typo injection ──
       // Skip for DM — users expect instant, clean response in private chat
       const humanizedText = reply.replyContent;
-      const typoResult = humanizerBudget > 0 && !isDmChat && !isInterjection && replyIdx === 0 && humanizedText.length >= 4
+      const typoResult = !checkinReply && humanizerBudget > 0 && !isDmChat && !isInterjection && replyIdx === 0 && humanizedText.length >= 4
         ? (() => { const r = injectTypo(humanizedText, humanizerConfig); return r.typoIndex >= 0 ? r : null; })()
         : null;
       if (typoResult) humanizerBudget--;
 
       // ── Humanizer: delete-and-resend (skip for interjections and DM) ──
-      const deleteResend = isDmChat || isInterjection || humanizerBudget <= 0
+      const deleteResend = checkinReply || isDmChat || isInterjection || humanizerBudget <= 0
         ? { shouldDeleteResend: false, deleteDelay: 0, modifiedText: humanizedText }
         : decideDeleteResend(replyIdx, replies.length, humanizedText, humanizerConfig);
       if (deleteResend.shouldDeleteResend) humanizerBudget--;
@@ -1042,7 +1045,7 @@ export async function generateAndSendReplies(args: {
         }
 
         // ── Humanizer: sticker-only short reply (skip for interjections) ──
-        const stickerOnlyResult = !isInterjection
+        const stickerOnlyResult = !checkinReply && !isInterjection
           ? decideEmojiReply(reply.replyContent.length, humanizerConfig)
           : { shouldReplace: false, intent: '' };
         let stickerOnlyFileId: string | undefined;
@@ -1113,7 +1116,7 @@ export async function generateAndSendReplies(args: {
             }
           } else {
             // ── Voice reply (P5): model marked this reply as voice ──
-            if (reply.voice === true && e.TTS_ENABLED && !agencyReplyTransport) {
+            if (!checkinReply && reply.voice === true && e.TTS_ENABLED && !agencyReplyTransport) {
               let voiceAttempted = false;
               try {
                 const { synthesizeVoice } = await import('../../ai/tts.js');
@@ -1150,7 +1153,10 @@ export async function generateAndSendReplies(args: {
                   }
                   return { messageId: agency.messageId };
                 })()
-              : await sendDirect(job.chatId, effectiveText, replyToId, { markAnswered: false });
+              : await sendDirect(job.chatId, effectiveText, replyToId, {
+                  markAnswered: false,
+                  ...(checkinReply ? { dedupPart: { anchorMessageId: formatted.messageId, index: replyIdx } } : {}),
+                });
             recordSent(sent, effectiveText, reply.targetMessageId);
             completedReplies.add(replyIdx);
             // Mark this target quoted only after a real text reply went out with the quote.
@@ -1273,7 +1279,7 @@ export async function generateAndSendReplies(args: {
       } catch (err) {
         if (err instanceof DeliveryError) {
           recordParts(err.result.parts, reply.targetMessageId);
-          unconfirmedDelivery = err.result.status === 'sent' ? 'failed' : err.result.status;
+          unconfirmedDelivery = deliveryErrorRouteStatus(err);
           if (err.result.reason === 'stale_wait_recovery') {
             logger.info({ chatId: job.chatId }, 'Wait recovery cancelled before next send');
             break;
@@ -1293,6 +1299,10 @@ export async function generateAndSendReplies(args: {
     }
     timings["send"] = Math.round(performance.now() - t6);
 
+    if (checkinReply) {
+      logger.info({ planned: replies.length, confirmed: completedReplies.size,
+        status: unconfirmedDelivery ?? (completedReplies.size === replies.length ? 'sent' : 'partial') }, 'Checkin reply delivery');
+    }
     if (sentMessages.length === 0) {
       if (unconfirmedDelivery === 'suppressed' || unconfirmedDelivery === 'unknown') {
         await releaseHeldChatLock();

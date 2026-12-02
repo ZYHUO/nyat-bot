@@ -3159,7 +3159,7 @@ export function createHostApi(
         if (!VALID.has(action)) {
           throw new Error(
             `unknown_action:${action} — meta.request 只支持 ${[...VALID].join('/')}。` +
-              `找群用 chats.find(群名片段)。QQ 主人跨群指派用 chats.previewAssignment 预览，再由主人提交返回的确认命令；预览不发送。工具未开放不代表目标群禁言，也不表示必须在群里 @。`,
+              `找群用 chats.find(群名片段)。QQ 主人跨群指派用 chats.previewAssignment 预览，再由主人亲自发出返回的自然语言确认句；预览不发送。工具未开放不代表目标群禁言，也不表示必须在群里 @。`,
           );
         }
         const detail = String(args?.detail ?? '').trim().slice(0, 500);

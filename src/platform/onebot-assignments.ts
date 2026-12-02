@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { env } from '../env.js';
+import { formatQqAssignmentConfirmation, parseQqAssignmentIntent } from './qq-natural.js';
 import { checkCodeActActivation } from '../subagent/activation-policy.js';
 import { QQ_MAX_BUBBLE_CHARS } from '../subagent/qq-delivery-policy.js';
 import type { DispatchTask } from '../meta/types.js';
@@ -15,7 +16,7 @@ import type { NormalizedMessage } from './types.js';
 const COMMAND_MAX_AGE_MS = 300_000;
 const FUTURE_TOLERANCE_MS = 30_000;
 const MAX_PUBLIC_TEXT = 300;
-const HELP = '主人私聊指派示例：/qq_assign {"target":"准确群号或完整群名","mode":"once"}；或 /qq_assign {"target":"准确群号","mode":"participate","durationSeconds":600,"maxMessages":3}。可选 text 字段表示同意在群内公开的正文或主题，最多 300 字。once 最多一条；participate 最多 30 分钟、5 条，仍按群内节奏决定是否参与。/qq_assign stop 指派ID；/qq_assign status 指派ID。';
+const HELP = '直接在这里说：帮我去「完整群名」说一声：大家好。想让本喵看后续消息接话，可以说：去「完整群名」参与 10 分钟，最多回 3 条。也可以说“查看指派 编号”或“停止指派 编号”。只把你明确同意公开的话带去目标群。';
 
 export interface OneBotAssignmentInput {
   target: string;
@@ -107,11 +108,10 @@ export async function previewOneBotAssignment(controllerChatId: number, input: u
       conversationKind: 'group', id: group.groupId });
     const activation = checkCodeActActivation({ chatId, createdAt: Date.now() });
     if (!activation.allowed) return failure('denied', `activation:${activation.reason}`, '目标群的独立任务执行尚未启用，或不在当前灰度范围内；这不是 QQ 发言权限检查结果。');
-    const commandInput = { ...parsed, target: group.groupId };
     return { status: 'ready', target: { accountId: config.ONEBOT_ACCOUNT_ID, groupId: group.groupId, chatId, title: group.title },
-      command: `/qq_assign ${JSON.stringify(commandInput)}`, mode: parsed.mode, durationSeconds: parsed.durationSeconds,
+      command: formatQqAssignmentConfirmation(group.groupId, parsed), mode: parsed.mode, durationSeconds: parsed.durationSeconds,
       maxMessages: parsed.maxMessages, ...(parsed.text ? { text: parsed.text } : {}),
-      note: '这里只完成预览，尚未创建或发送。主人须从此 QQ 私聊亲自发送这条完整命令；text 字段表示同意在目标群公开的正文或主题，其余私聊内容不会传入目标任务。参与仍受冷却、停止、预算和实际平台回执约束。' };
+      note: '这里只完成预览，尚未创建或发送。请主人从此 QQ 私聊亲自发出完整确认句；句中明确给出的正文或主题会用于目标群，其余私聊内容不会传入目标任务。参与仍受冷却、停止、预算和实际平台回执约束。' };
   } catch {
     return failure('unavailable', 'verification_unavailable', '目标目录或指派状态暂时无法核实；未创建指派，不能据此认定不在群里或没有发言权限。');
   }
@@ -170,18 +170,23 @@ function onceDirection(publicText?: string): string {
 export async function tryHandleOneBotAssignmentCommand(message: NormalizedMessage,
   context?: { signal: AbortSignal }): Promise<{ handled: boolean; reply?: string }> {
   const text = message.segments.filter(part => part.type === 'text').map(part => part.text).join('').trim();
+  // Production ingress filters slash shortcuts before calling this handler.
+  const intent = parseQqAssignmentIntent(text);
   const match = /^\/qq_assign(?:\s+([\s\S]*))?$/i.exec(text);
-  if (!match) return { handled: false };
+  if (!intent && !match) return { handled: false };
   if (context?.signal.aborted || !authenticatedOwner(message) || !fresh(message)) return { handled: true };
   if (message.authorityIneligible || message.segments.some(part => part.type !== 'text') || text.length > 1500
     || !/^-?\d{1,40}$/.test(message.ref.id)
     || Object.keys(message).some(key => !['ref', 'sender', 'senderName', 'timestampMs', 'segments', 'authorityIneligible'].includes(key))) {
-    return { handled: true, reply: '请亲自发送新的纯文本指派命令；引用、转发、编辑和混合附件消息不能授予跨群权限。' };
+    return { handled: true, reply: '请在这里亲自发一条新的纯文本请求；引用、转发、编辑和附件不能授权跨群发言。' };
   }
   try {
     const controllerChatId = getOrCreateConversationId(message.ref.conversation);
-    const args = (match[1] ?? '').trim();
-    const control = /^(stop|status)\s+([a-zA-Z0-9_-]{1,128})$/i.exec(args);
+    if (intent?.kind === 'help') return { handled: true, reply: HELP };
+    const args = (match?.[1] ?? '').trim();
+    const control = intent?.kind === 'status' || intent?.kind === 'stop'
+      ? ['', intent.kind, intent.id]
+      : /^(stop|status)\s+([a-zA-Z0-9_-]{1,128})$/i.exec(args);
     if (control) {
       const id = control[2]!;
       const state = getOneBotAssignmentStatus(controllerChatId, id);
@@ -191,7 +196,8 @@ export async function tryHandleOneBotAssignmentCommand(message: NormalizedMessag
       return { handled: true, reply: statusText(assignment) };
     }
     let input: unknown;
-    try { input = JSON.parse(args); } catch { return { handled: true, reply: HELP }; }
+    if (intent?.kind === 'assign') input = intent.input;
+    else try { input = JSON.parse(args); } catch { return { handled: true, reply: HELP }; }
     const commandId = createHash('sha256').update(JSON.stringify([message.ref.conversation.accountId, message.ref.id])).digest('hex');
     const previous = findOneBotAssignmentByCommand(env().ONEBOT_ACCOUNT_ID, commandId);
     if (previous) return { handled: true, reply: previous.controllerChatId === controllerChatId && previous.ownerId === env().ONEBOT_OWNER_ID
@@ -221,7 +227,7 @@ export async function tryHandleOneBotAssignmentCommand(message: NormalizedMessag
       await enqueueCodeActJob(task);
     }
     catch { return { handled: true, reply: `指派 ${assignment.id} 已记录，但任务是否入队无法确认；尚无发送回执，不会自动重新派发。请查询状态，勿重复发送同一内容。` }; }
-    return { handled: true, reply: `已接收一次发言任务 ${assignment.id}；这不表示已经送达。实际结果请用 /qq_assign status ${assignment.id} 查询。` };
+    return { handled: true, reply: `已接收一次发言任务 ${assignment.id}；这不表示已经送达。想查实际送达，可以说“查看指派 ${assignment.id}”。` };
   } catch {
     return { handled: true, reply: '指派状态暂时无法确认；未确认结果不会自动重试。请查询已有指派状态；这不是群发言权限不足的结论。' };
   }

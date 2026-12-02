@@ -44,9 +44,9 @@ const NHIE: string[] = [
 function pick(arr: string[]): string { return arr[Math.floor(Math.random() * arr.length)]!; }
 
 /** Returns a party-game message for a mode, or null if the mode is unknown. */
-export function partyGame(mode: string): string | null {
+export function partyGame(mode: string, qq = false): string | null {
   switch (mode) {
-    case 'tod': case '真心话': return `🎲 真心话：${pick(TRUTH)}\n（不敢答？/game dare 换大冒险）`;
+    case 'tod': case '真心话': return `🎲 真心话：${pick(TRUTH)}\n（不敢答？${qq ? '说“换大冒险”就行' : '/game dare 换大冒险'}）`;
     case 'dare': case '大冒险': return `🔥 大冒险：${pick(DARE)}`;
     case 'wyr': case '二选一': return `🤔 二选一：${pick(WYR)}`;
     case 'nhie': case '我从未': return `🙈 我从未：${pick(NHIE)}\n（中枪的扣 1~）`;

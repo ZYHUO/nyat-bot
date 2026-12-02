@@ -23,7 +23,7 @@ npm run demo     # 看它怎么决定「这次不说话」。不需要 bot token
 npm run dev      # 真跑起来：需要 bot token + AI API
 ```
 
-[**Website**](website/) · [**Six-file code tour**](docs/code-tour.md) · [**Voice-tuning log**](docs/voice-tuning.md) · [**Write a skill**](docs/skills.md)
+[**Website**](website/) · [**Six-file code tour**](docs/code-tour.md) · [**Voice-tuning log**](docs/voice-tuning.md) · [**Write a skill**](docs/skills.md) · [**Plugins & marketplace**](docs/plugins.md)
 
 Everything after this point is the engineering record — the audit cycles,
 architecture, cognition roadmap and known traps. If you want it running first,
@@ -679,6 +679,8 @@ Drop a JSON file into `data/skills/` to add a custom tool, no code changes:
 ```
 
 Supports `type: "http"` (SSRF-guarded). See `data/skills/README.md`.
+
+NyatBot also includes an opt-in public plugin marketplace at `/market/` with community submissions, deterministic + AI review, owner approval, and install prompts for users' own bot instances. See [Plugins & marketplace](docs/plugins.md).
 
 ---
 

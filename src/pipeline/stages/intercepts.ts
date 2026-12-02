@@ -53,7 +53,7 @@ export async function tryMuteCommandIntercepts(
     // 自我 mute:全静默但只 12h,到点自动恢复(免得永久 mute 忘了解)
     muteUser(chatId, formatted.uid, 2, { temporary: true, durationMs: 12 * 60 * 60_000 });
     applyMoodEvent(chatId, -15, "self_mute_request");
-    await sender.sendDirect(chatId, "好的，接下来 12 小时本喵不回复你喵~（到点自动恢复，也可发 /unmuteme 提前取消）", formatted.messageId);
+    await sender.sendDirect(chatId, isPlatformInternalId(chatId) ? '接下来 12 小时本喵不回复你喵～也可以直接说“恢复回复我”。' : "好的，接下来 12 小时本喵不回复你喵~（到点自动恢复，也可发 /unmuteme 提前取消）", formatted.messageId);
     logger.info({ chatId, uid: formatted.uid }, "User self-muted (level 2, 12h)");
     return true;
   }
@@ -83,6 +83,7 @@ export async function dispatchCommand(
   cmd: string,
   arg: string,
 ): Promise<boolean> {
+  const qq = isPlatformInternalId(chatId);
   if (cmd === '/journal_config') {
     // Mutations require the original fresh ingress envelope, not an old queue/LLM dispatch.
     await sender.sendDirect(chatId, '请在主人私聊直接发送新的 /journal_config 命令确认配置。', formatted.messageId);
@@ -124,9 +125,9 @@ export async function dispatchCommand(
       return true;
     }
     const { partyGame } = await import("../games/party.js");
-    const party = partyGame(arg);
+    const party = partyGame(arg, qq);
     if (party) { await sender.sendDirect(chatId, party, formatted.messageId); return true; }
-    await sender.sendDirect(chatId, "可用游戏：/game guess（猜数字）· tod（真心话）· dare（大冒险）· wyr（二选一）· nhie（我从未）", formatted.messageId);
+    await sender.sendDirect(chatId, qq ? '直接告诉本喵想玩猜数字、真心话、大冒险、二选一，还是我从未～' : "可用游戏：/game guess（猜数字）· tod（真心话）· dare（大冒险）· wyr（二选一）· nhie（我从未）", formatted.messageId);
     return true;
   }
 
@@ -140,7 +141,7 @@ export async function dispatchCommand(
   // /help — list all features
   if (cmd === "/help") {
     const { buildHelpText } = await import("../../bot/handlers/help.js");
-    await sender.sendDirect(chatId, await buildHelpText(), formatted.messageId);
+    await sender.sendDirect(chatId, await buildHelpText(qq), formatted.messageId);
     return true;
   }
 
@@ -312,7 +313,7 @@ export async function tryPreMuteIntercepts(
     const addressed = chatId > 0 || ADDRESSED_RULES.has(judgeResult.rule ?? "");
     if (addressed) {
       const { detectCommandIntent } = await import("../nl-commands.js");
-      const intent = detectCommandIntent(formatted.textContent || "");
+      const intent = detectCommandIntent(formatted.textContent || "", isPlatformInternalId(chatId));
       if (intent) {
         if (intent.kind === "llm") {
           // /checkin & /stats are group-only and rendered by the reply LLM.

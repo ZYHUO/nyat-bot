@@ -7,9 +7,11 @@ export interface Game {
 
 const activeGames = new Map<number, { game: Game; timer: ReturnType<typeof setTimeout> }>();
 
+import { isPlatformInternalId } from '../../platform/identity-store.js';
+
 export function startGame(chatId: number, game: Game, timeoutMs = 300_000, sendFn?: (chatId: number, text: string) => Promise<unknown>): string {
   if (activeGames.has(chatId)) {
-    return `🎮 已经有一局「${activeGames.get(chatId)!.game.name}」在进行中，先 /game stop 结束吧~`;
+    return `🎮 已经有一局「${activeGames.get(chatId)!.game.name}」在进行中，${isPlatformInternalId(chatId) ? '可以先说“结束这局游戏”' : '先 /game stop 结束吧'}~`;
   }
   const timer = setTimeout(() => {
     const entry = activeGames.get(chatId);

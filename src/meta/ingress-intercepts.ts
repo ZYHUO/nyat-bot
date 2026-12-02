@@ -16,6 +16,7 @@ import { dispatchCommand } from '../pipeline/stages/intercepts.js';
 import { hasActiveGame, playGame } from '../pipeline/games/manager.js';
 import { getBotUid } from '../bot/bot.js';
 import { env } from '../env.js';
+import { isPlatformInternalId } from '../platform/identity-store.js';
 import { incrCounter } from '../metrics/registry.js';
 
 
@@ -280,7 +281,7 @@ export async function tryMetaIngressIntercepts(
 
   // ── NL commands (gacha/game/watch/help…) — checkin/stats already routed legacy ──
   if (!formatted.isAnonymous && addressed && text && !text.startsWith('/')) {
-    const intent = detectCommandIntent(text);
+    const intent = detectCommandIntent(text, isPlatformInternalId(chatId));
     if (intent?.kind === 'intercept') {
       if (await dispatchCommand(chatId, formatted, intent.cmd, intent.arg)) {
         logger.info({ chatId, cmd: intent.cmd }, 'Meta: NL command dispatched');

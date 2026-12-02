@@ -62,9 +62,9 @@ describe('env schema 拆段', () => {
     // including pending intent, life-project (two) and background publication.
     // Parsed default objects omit 19 optional keys and are not this denominator.
     // Five isolated video replica controls; standalone server settings are not bot keys.
-    // The 559-key baseline gained three Telegram batching and two QQ assignment controls.
-    expect(all.length).toBe(564);
-    expect(new Set(all).size).toBe(564);
+    // Preview adds three Telegram batching controls; retain the production-only env controls.
+    expect(all.length).toBe(579);
+    expect(new Set(all).size).toBe(579);
     // 键名必须是合法 env 变量名（否则 .env 里设了也读不到）
     for (const k of all) expect(k).toMatch(/^[A-Z][A-Z0-9_]+$/);
   });
@@ -110,6 +110,15 @@ describe('env schema 拆段', () => {
     expect(parsed.AUDIO_TRANSCRIBE_API_MODE).toBe('chat');     // infra compatibility default
     expect(parsed.TTS_PYTHON_PATH).toBe('python3');            // life
     expect(parsed.TTS_FFMPEG_PATH).toBe('ffmpeg');             // life
+  });
+
+  it('parses scoped MCP environment grants and ignores malformed entries', async () => {
+    const { parseEnv } = await import('../../../src/env.js');
+    const parsed = parseEnv({
+      BOT_TOKEN: 'x', REDIS_URL: 'redis://127.0.0.1:6379/5',
+      PLUGIN_MCP_ALLOWED_ENV: 'plugin-a:server-a:MCP_TOKEN, invalid, plugin-b:server-b:OTHER_KEY, plugin-c:server-c:_TOKEN, plugin-d:server-d:1TOKEN, plugin-e:server-e:mixedCase',
+    });
+    expect(parsed.PLUGIN_MCP_ALLOWED_ENV).toEqual(['plugin-a:server-a:MCP_TOKEN', 'plugin-b:server-b:OTHER_KEY']);
   });
 
   it('direct-burst windows parse explicit values and reject unbounded or invalid delays', async () => {
