@@ -16,7 +16,7 @@ import { CODEACT_CAPABILITY_METHODS } from '../../../src/sandbox/codeact/capabil
  */
 describe('EXECUTOR_SYSTEM 形状完好', () => {
   const render = (): string => {
-    const src = fs.readFileSync('src/subagent/executor.ts', 'utf8');
+    const src = fs.readFileSync('src/subagent/executor-system.ts', 'utf8');
     const start = src.indexOf('const EXECUTOR_SYSTEM = `');
     expect(start, 'EXECUTOR_SYSTEM 不在').toBeGreaterThan(-1);
     const open = src.indexOf('`', start + 24);

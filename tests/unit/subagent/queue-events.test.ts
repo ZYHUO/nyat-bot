@@ -51,7 +51,7 @@ vi.mock('../../../src/shared/logger.js', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-import { enqueueCodeActJob, enqueueResumeCodeActJob } from '../../../src/subagent/queue.js';
+import { codeActJobPriority, enqueueCodeActJob, enqueueResumeCodeActJob } from '../../../src/subagent/queue.js';
 
 beforeEach(() => {
   waitState.mockResolvedValue({ state: 'RUNNING', waitGeneration: 'current' });
@@ -81,12 +81,19 @@ describe('CodeAct queue durable lifecycle events', () => {
 
     await enqueueCodeActJob(task);
 
-    expect(queueAddMock).toHaveBeenCalledWith('codeact', task, { jobId: 'codeact-task-queued-1' });
+    expect(queueAddMock).toHaveBeenCalledWith('codeact', task, { jobId: 'codeact-task-queued-1', priority: 100 });
     expect(emitTaskRuntimeEventMock).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'task_queued',
       taskId: 'task-queued-1',
       chatId: -100,
     }));
+  });
+
+  it('prioritizes Telegram DMs over groups and autonomous background work', () => {
+    expect(codeActJobPriority({ id: 'dm-task', chatId: 1000000001 })).toBe(0);
+    expect(codeActJobPriority({ id: 'group-task', chatId: -1001234567890 })).toBe(100);
+    expect(codeActJobPriority({ id: 'selfplay_1796972794_129153', chatId: 1000000001, executionMode: 'background' })).toBe(1000);
+    expect(codeActJobPriority({ id: 'qq-group', chatId: 2 ** 52 + 101 })).toBe(100);
   });
 
   it('records task_queued for a resumed segment after fallback acceptance', async () => {

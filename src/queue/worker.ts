@@ -7,10 +7,7 @@ import type { Job } from "bullmq";
 import { QUEUE_NAME } from "./jobs.js";
 import type { MessageJobData } from "./jobs.js";
 import { getRedis } from "../db/redis.js";
-import { processPipeline } from "../pipeline/pipeline.js";
-import { runChatTurn } from "../pipeline/turn/actor.js";
 import { handleWaitResume } from "../pipeline/timing/chat-runtime.js";
-import { handleDeferResume } from "../pipeline/timing/defer.js";
 import { logger } from "../shared/logger.js";
 import { env } from "../env.js";
 
@@ -21,57 +18,26 @@ const KNOWN_JOB_TYPES = new Set<MessageJobData['type']>([
 ]);
 
 async function processMessage(job: Job<MessageJobData>, token?: string): Promise<void> {
-  // 畸形 job(未知 type)直接 UnrecoverableError:重试无意义,也不会让它带着
-  // 缺字段的载荷摔进 processPipeline(review finding:无类型校验)。
   if (!job.data || !KNOWN_JOB_TYPES.has(job.data.type)) {
     throw new UnrecoverableError(
       `Unknown job type: ${String((job.data as MessageJobData | undefined)?.type)}`,
     );
   }
 
-  // Turn actor: per-chat cognition turn (drains the pending burst itself)
-  if (job.data.type === 'chat_turn') {
-    await runChatTurn(job.data, job.id);
+  if (job.data.type !== 'wait_resume') {
+    logger.info({ jobId: job.id, jobType: job.data.type }, 'Discarding job from retired chat pipeline');
     return;
   }
 
-  // Phase 4: wait-resume jobs are routed to chat-runtime, not the regular pipeline
-  if (job.data.type === 'wait_resume') {
-    const result = await handleWaitResume({
-      chatId: job.data.chatId,
-      waitResume: job.data.waitResume,
-      jobId: job.id,
-    });
-    if (result?.status === 'early') {
-      await job.moveToDelayed(result.waitUntil, token);
-      throw new DelayedError();
-    }
-    return;
-  }
-
-  // P0-B: defer-resume — 被 gate/心流 defer 的条目到点重注入 + 排即时回合。
-  // job.id 作为幂等令牌:BullMQ 重试同一 job 时令牌不变,reinjectDeferEntries
-  // 据此保证 exactly-once 注入(review R3#1)。
-  if (job.data.type === 'defer_resume') {
-    await handleDeferResume({
-      chatId: job.data.chatId,
-      dedupToken: job.id ?? `defer-${job.data.chatId}-${job.data.enqueuedAt}`,
-      deferResume: job.data.deferResume,
-    });
-    return;
-  }
-
-  await processPipeline({
-    type: job.data.type,
+  const result = await handleWaitResume({
     chatId: job.data.chatId,
-    messageId: job.data.messageId,
-    cognitiveAnchorEventId: job.data.cognitiveAnchorEventId,
-    update: job.data.update,
-    enqueuedAt: job.data.enqueuedAt,
-    coalesce: job.data.coalesce,
-    skipReply: job.data.skipReply,
     waitResume: job.data.waitResume,
+    jobId: job.id,
   });
+  if (result?.status === 'early') {
+    await job.moveToDelayed(result.waitUntil, token);
+    throw new DelayedError();
+  }
 }
 
 export function startWorker(): Worker<MessageJobData> {

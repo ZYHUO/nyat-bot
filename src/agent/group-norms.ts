@@ -11,7 +11,48 @@ import { env } from "../env.js";
 import { logger } from "../shared/logger.js";
 import { loadCachedPrompt } from "../shared/config.js";
 import { getDb } from "../db/sqlite.js";
+import { AIError } from "../shared/errors.js";
 import { recordHypothesisCandidate } from "./hypothesis-updates.js";
+
+const GROUP_NORMS_FAILURE_BACKOFF_MS = 15 * 60 * 1000;
+const nextRefreshAllowedAtMs = new Map<number, number>();
+const inFlightRefresh = new Set<number>();
+
+/** Test helper: clear in-memory group norms refresh backoff and single-flight state. */
+export function __resetGroupNormsRefreshStateForTest(): void {
+  nextRefreshAllowedAtMs.clear();
+  inFlightRefresh.clear();
+}
+
+function hasRecentGroupNormCandidate(chatId: number, ttlSec: number): boolean {
+  try {
+    const db = getDb();
+    const hasTable = Boolean(
+      db
+        .prepare(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'hypothesis_update_audit'",
+        )
+        .get(),
+    );
+    if (!hasTable) return false;
+    const cutoff = nowSec() - Math.max(0, Math.floor(ttlSec));
+    // hypothesis-updates.ts boundedText strips '-', so check both raw and stripped subject_key.
+    const rawKey = `group:${chatId}`;
+    const strippedKey = `group:${String(chatId).replace(/-/g, "")}`;
+    const row = db
+      .prepare(
+        `SELECT 1 FROM hypothesis_update_audit
+          WHERE kind = 'group'
+            AND (subject_key = ? OR subject_key = ?)
+            AND created_at >= ?
+          LIMIT 1`,
+      )
+      .get(rawKey, strippedKey, cutoff);
+    return Boolean(row);
+  } catch {
+    return false;
+  }
+}
 
 export interface GroupNorms {
   chatId: number;
@@ -193,11 +234,26 @@ export function needsRefresh(chatId: number, ttlSec = 6 * 3600): boolean {
   return nowSec() - n.lastUpdatedAt > ttlSec;
 }
 
+/** Scheduler gate combining active norms TTL, candidate audit TTL, backoff, and single-flight. */
+export function shouldScheduleGroupNormsRefresh(
+  chatId: number,
+  ttlSec = 6 * 3600,
+): boolean {
+  if (chatId >= 0) return false;
+  if (inFlightRefresh.has(chatId)) return false;
+  if ((nextRefreshAllowedAtMs.get(chatId) ?? 0) > Date.now()) return false;
+  if (!needsRefresh(chatId, ttlSec)) return false;
+  if (hasRecentGroupNormCandidate(chatId, ttlSec)) return false;
+  return true;
+}
+
 /** LLM 推断一次该群规范并保存。返回规范数组; 失败返回 null。 */
 export async function inferGroupNorms(
   input: NormsInput,
 ): Promise<string[] | null> {
   if (input.chatId >= 0 || input.recentMessages.length < 5) return null;
+  if (inFlightRefresh.has(input.chatId)) return null;
+  inFlightRefresh.add(input.chatId);
   try {
     const system = loadCachedPrompt("task/group-norms.md");
     const user = input.recentMessages
@@ -218,6 +274,8 @@ export async function inferGroupNorms(
       jsonMode: true,
     });
     const norms = parseNormsOutput(res.content ?? "");
+    const ttlMs = Math.max(1, env().GROUP_NORMS_TTL_HOURS ?? 6) * 3600 * 1000;
+    nextRefreshAllowedAtMs.set(input.chatId, Date.now() + ttlMs);
     if (norms.length && env().GROUP_NORMS_AUTO_UPDATE_ENABLED === true) {
       // A model output is not host evidence. The flag is retained only for a
       // future host verifier; record the proposal even when the active writer
@@ -242,8 +300,18 @@ export async function inferGroupNorms(
     }
     return norms.length ? norms : null;
   } catch (err) {
-    logger.warn({ err, chatId: input.chatId }, "inferGroupNorms failed");
+    nextRefreshAllowedAtMs.set(input.chatId, Date.now() + GROUP_NORMS_FAILURE_BACKOFF_MS);
+    if (err instanceof AIError && err.code === "AI_CONCURRENCY_BUSY") {
+      logger.info(
+        { chatId: input.chatId, backoffMs: GROUP_NORMS_FAILURE_BACKOFF_MS },
+        "inferGroupNorms deferred: concurrency busy",
+      );
+    } else {
+      logger.warn({ err, chatId: input.chatId }, "inferGroupNorms failed");
+    }
     return null;
+  } finally {
+    inFlightRefresh.delete(input.chatId);
   }
 }
 

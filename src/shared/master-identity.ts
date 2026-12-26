@@ -6,7 +6,7 @@ import { env } from '../env.js';
 import { findConversationRef, getOrCreateUserId, isPlatformInternalId } from '../platform/identity-store.js';
 
 const MASTER_USERNAME = 'Zh_Taiwan';
-const MASTER_DISPLAY = 'zhong yang';
+const MASTER_DISPLAY = 'Example Owner';
 
 /** Persona identity only; this never grants Telegram administration permissions. */
 function platformOwnerHint(chatId?: number): string | null {

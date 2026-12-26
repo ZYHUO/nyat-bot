@@ -11,7 +11,7 @@ import * as fs from 'node:fs';
  * 用户原话「说话太应激」。
  */
 describe('sendText 的"一次任务只开口一次"约束', () => {
-  const SRC = 'src/subagent/executor.ts';
+  const SRC = 'src/subagent/executor-system.ts';
 
   it('① 工具描述里有这句硬约束', () => {
     const s = fs.readFileSync(SRC, 'utf8');

@@ -52,6 +52,7 @@ class CensusScannerTests(unittest.TestCase):
         self.put('src/z getter.ts', '// env().FEATURE_FLAG\r\n')
         self.put('src/a-alias.mts', 'e.FEATURE_FLAG; ev.FEATURE_FLAG; cfg.FEATURE_FLAG')
         self.put('src/shim.js', 'envShim().FEATURE_FLAG')
+        self.put('src/config-mediated.ts', "config.FEATURE_FLAG; current['FEATURE_FLAG']; settings[\"FEATURE_FLAG\"]")
         self.put('src/nul.ts', b'\x00prefix\x00env().FEATURE_FLAG\x00suffix')
         self.put('src/.ts', 'env().DOTFILE_FLAG')
         self.put('src/word-boundaries.ts', 'env().FEATURE_FLAG_EXTRA env().FEATURE_FLAG9 env().FEATURE_FLAG中 中FEATURE_FLAG')
@@ -74,12 +75,13 @@ class CensusScannerTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content.encode('utf-8') if isinstance(content, str) else content)
 
-    def test_all_six_categories_keep_their_original_scope_and_patterns(self):
+    def test_all_seven_categories_keep_their_original_scope_and_patterns(self):
         readers = self.index.readers_of('FEATURE_FLAG')
-        self.assertEqual(set(readers), {'env_getter', 'destructured', 'env_shim', 'bare_word', 'process_env', 'tests'})
+        self.assertEqual(set(readers), {'env_getter', 'destructured', 'env_shim', 'config_mediated', 'bare_word', 'process_env', 'tests'})
         self.assertEqual(readers['env_getter'], ['src/nul.ts', 'src/z getter.ts'])
         self.assertEqual(readers['destructured'], ['src/a-alias.mts'])
         self.assertEqual(readers['env_shim'], ['src/shim.js'])
+        self.assertEqual(readers['config_mediated'], ['src/a-alias.mts', 'src/config-mediated.ts'])
         self.assertEqual(readers['process_env'], ['scripts/bracket-cr.js', 'scripts/bracket-four.js', 'scripts/process.mts'])
         self.assertEqual(readers['tests'], ['tests/only-test.ts'])
         self.assertIn('src/not-direct.ts', readers['bare_word'])

@@ -1,4 +1,5 @@
 import { logger } from '../shared/logger.js';
+import { logTextMeta } from '../shared/log-text.js';
 
 export interface Challenge {
   question: string;
@@ -37,7 +38,7 @@ export async function generateChallenge(
 
     const challenge = parseChallenge(raw);
     if (!challenge) {
-      logger.warn({ raw: raw.slice(0, 200) }, 'Failed to parse challenge JSON');
+      logger.warn({ ...logTextMeta(raw, 200) }, 'Failed to parse challenge JSON');
       return null;
     }
 

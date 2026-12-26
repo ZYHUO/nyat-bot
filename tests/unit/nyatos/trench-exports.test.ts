@@ -76,8 +76,8 @@ describe('新架构旗标的读取方核对', () => {
     'TRENCH_SLEEP_PULSE_ENABLED',
     'TRENCH_DEBT_ENABLED',
     'ECHO_ENABLED',
-    'META_HEART_ENABLED',
-    'META_HEART_BYPASS_CHAT_IDS',
+    'META_PASSIVE_REFRACTORY_MS',
+    'META_QQ_PASSIVE_REFRACTORY_MS',
     'TIMING_GATE_LLM_ENABLED',
   ];
 
@@ -113,7 +113,7 @@ describe('观测日志的轮转', () => {
 });
 
 // Fixed line windows miss asynchronous callbacks and pre-sampling input controls.
-// Actual ingress/timing behavior is exercised in platform/onebot-cadence.test.ts.
+// Actual ingress/timing behavior is exercised in platform/onebot-flow.test.ts.
 function unrecordedSampledReturns(source: string): number[] {
   const tree = ts.createSourceFile('message.ts', source, ts.ScriptTarget.Latest, true);
   let sampledFrom = Infinity;

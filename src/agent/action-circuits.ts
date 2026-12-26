@@ -58,6 +58,18 @@ export interface PublishedActionCircuit {
   publishedAt: number;
 }
 
+export const actionCircuitRollbackSchema = z.object({
+  schema: z.literal('action_circuit_rolled_back.v1'),
+  circuitId: z.string().trim().min(1).max(240),
+  scope: z.object({
+    visibility: z.literal('chat'),
+    chatId: z.number().int().refine((value) => value !== 0),
+  }).strict(),
+  reason: z.string().trim().min(1).max(240),
+  rolledBackAt: z.number().int().positive(),
+}).strict();
+export type ActionCircuitRollback = z.infer<typeof actionCircuitRollbackSchema>;
+
 function nowSec(): number {
   return Math.floor(Date.now() / 1000);
 }
@@ -87,6 +99,13 @@ function parseCircuit(event: ReturnType<typeof listCognitiveEvents>[number]): Ac
 function parseEvaluation(event: ReturnType<typeof listCognitiveEvents>[number]): ActionCircuitEvaluation | null {
   const value = event.fact['value'];
   const parsed = actionCircuitEvaluationSchema.safeParse(value);
+  if (!parsed.success || !validScope(parsed.data.scope)) return null;
+  return parsed.data;
+}
+
+function parseRollback(event: ReturnType<typeof listCognitiveEvents>[number]): ActionCircuitRollback | null {
+  const value = event.fact['value'];
+  const parsed = actionCircuitRollbackSchema.safeParse(value);
   if (!parsed.success || !validScope(parsed.data.scope)) return null;
   return parsed.data;
 }
@@ -121,6 +140,23 @@ export function recordActionCircuitProposal(input: ActionCircuit, options: { cor
     fact: { schema: value.schema, value },
   });
   return result ? { inserted: result.inserted, eventId: result.event.id } : null;
+}
+
+/**
+ * Read one proposal in its own exact chat scope. The host rollout pipeline uses
+ * this to verify scope before recording an evaluation; a model or another chat
+ * cannot promote the proposal.
+ */
+export function getActionCircuitProposal(
+  circuitId: string,
+  scope: CognitiveScope & { visibility: 'chat'; chatId: number },
+): ActionCircuit | null {
+  if (!validScope(scope)) return null;
+  const event = circuitEvent(circuitId, scope);
+  if (!event) return null;
+  const circuit = parseCircuit(event);
+  if (!circuit || scopeKey(circuit.scope) !== scopeKey(scope)) return null;
+  return circuit;
 }
 
 /**
@@ -216,6 +252,10 @@ export function publishActionCircuit(input: { circuitId: string; scope: Cognitiv
     .filter((item): item is { event: ReturnType<typeof listCognitiveEvents>[number]; value: ActionCircuitEvaluation } => item.value !== null && item.value.circuitId === proposal.id);
   const latest = evaluations[0];
   if (!latest || latest.value.status !== 'verified') return null;
+  const rolledBack = listCognitiveEvents({ scope: input.scope, type: 'action_circuit_rolled_back', order: 'occurred_at_desc', limit: 500 })
+    .map(parseRollback)
+    .some((value) => value !== null && value.circuitId === proposal.id);
+  if (rolledBack) return null;
   const publishedAt = Number.isSafeInteger(input.publishedAt) && (input.publishedAt ?? 0) > 0 ? input.publishedAt! : nowSec();
   if (circuit.expiresAt !== undefined && circuit.expiresAt <= publishedAt) return null;
   const result = appendCognitiveEvent({
@@ -231,15 +271,56 @@ export function publishActionCircuit(input: { circuitId: string; scope: Cognitiv
   return result ? { inserted: result.inserted, eventId: result.event.id } : null;
 }
 
-/** Return only host-published, non-expired circuits for an exact chat scope. */
+/** Retire a published circuit. History stays intact; readers stop seeing it. */
+export function rollbackActionCircuit(input: {
+  circuitId: string;
+  scope: CognitiveScope & { visibility: 'chat'; chatId: number };
+  reason: string;
+  rolledBackAt?: number;
+}): { inserted: boolean; eventId: string } | null {
+  if (!validScope(input.scope)) return null;
+  const proposal = circuitEvent(input.circuitId, input.scope);
+  const circuit = proposal ? parseCircuit(proposal) : null;
+  if (!proposal || !circuit || scopeKey(circuit.scope) !== scopeKey(input.scope)) return null;
+  const reason = boundedText(input.reason, 240);
+  if (!reason) return null;
+  const rolledBackAt = Number.isSafeInteger(input.rolledBackAt) && (input.rolledBackAt ?? 0) > 0 ? input.rolledBackAt! : nowSec();
+  const value: ActionCircuitRollback = {
+    schema: 'action_circuit_rolled_back.v1',
+    circuitId: proposal.id,
+    scope: input.scope,
+    reason,
+    rolledBackAt,
+  };
+  const result = appendCognitiveEvent({
+    type: 'action_circuit_rolled_back',
+    source: 'host',
+    scope: input.scope,
+    occurredAt: rolledBackAt,
+    causationId: proposal.id,
+    correlationId: `circuit:${proposal.id}`,
+    dedupeKey: `action-circuit-rolled-back:${proposal.id}`,
+    fact: { schema: value.schema, value },
+  });
+  return result ? { inserted: result.inserted, eventId: result.event.id } : null;
+}
+
+/** Return only host-published, non-expired, non-rolled-back circuits for an exact chat scope. */
 export function listPublishedActionCircuits(scope: CognitiveScope & { visibility: 'chat'; chatId: number }, limit = 20, now = nowSec()): PublishedActionCircuit[] {
   if (!validScope(scope)) return [];
   const published = listCognitiveEvents({ scope, type: 'action_circuit_published', order: 'occurred_at_desc', limit: 500 });
+  const rolledBackIds = new Set(
+    listCognitiveEvents({ scope, type: 'action_circuit_rolled_back', order: 'occurred_at_desc', limit: 500 })
+      .map(parseRollback)
+      .filter((value): value is ActionCircuitRollback => value !== null)
+      .map((value) => value.circuitId),
+  );
   const out: PublishedActionCircuit[] = [];
   for (const event of published) {
     const raw = event.fact['value'];
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
     const circuitId = boundedText((raw as Record<string, unknown>)['circuitId'], 240);
+    if (rolledBackIds.has(circuitId)) continue;
     const proposal = circuitEvent(circuitId, scope);
     const circuit = proposal ? parseCircuit(proposal) : null;
     if (!proposal || !circuit || (circuit.expiresAt !== undefined && circuit.expiresAt <= now)) continue;

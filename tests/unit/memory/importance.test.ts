@@ -71,6 +71,31 @@ describe('memory importance', () => {
       expect(getRefCounts(['-100_x']).size).toBe(0);
     });
 
+    it('deleteMeta bounds statement variable counts and reports failed batches without throwing', () => {
+      const ids = Array.from({ length: 450 }, (_, index) => `-100_${index}`);
+      testDb.transaction(() => {
+        const insert = testDb.prepare('INSERT INTO memory_meta(chroma_id,chat_id,created_at,ref_count) VALUES (?,?,?,0)');
+        for (const id of ids) insert.run(id, -100, now);
+      })();
+      expect(deleteMeta(ids)).toBe(450);
+      expect(getRefCounts(ids).size).toBe(0);
+
+      recordMemoryCreated('-100_retry', -100, now);
+      testDb.exec("CREATE TRIGGER fail_meta_delete BEFORE DELETE ON memory_meta BEGIN SELECT RAISE(ABORT, 'locked'); END");
+      expect(deleteMeta(['-100_retry'])).toBe(0);
+      expect(getRefCounts(['-100_retry']).size).toBe(1);
+    });
+
+    it('uses the existing primary key and covering forgetting index', () => {
+      const pointDelete = testDb.prepare('EXPLAIN QUERY PLAN DELETE FROM memory_meta WHERE chroma_id=?').all('-100_x');
+      expect(pointDelete.map(row => row.detail).join(' ')).toContain('sqlite_autoindex_memory_meta_1');
+      const forget = testDb.prepare(`EXPLAIN QUERY PLAN SELECT chroma_id FROM memory_meta
+        WHERE chat_id=? AND protection=0 AND ref_count=0 AND created_at<? ORDER BY created_at LIMIT ?`)
+        .all(-100, now - 30 * DAY, 500);
+      expect(forget.map(row => row.detail).join(' ')).toContain('idx_memory_meta_forget_protected');
+      expect(forget.map(row => row.detail).join(' ')).not.toContain('SCAN memory_meta');
+    });
+
     it('chatsWithMemory lists distinct chats', () => {
       recordMemoryCreated('-100_a', -100, now);
       recordMemoryCreated('-200_a', -200, now);

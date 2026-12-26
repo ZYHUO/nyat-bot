@@ -183,7 +183,7 @@ export async function runPostJudge(ctx: {
 
   // 5.415 Correction intercept (round 61): 人在纠正/生气 → 静默 + 群冷却。
   // 必须在 pre-mute 之前——它要赶在心流/写手之前拦，别烧一次 LLM 去接一句
-  // "别说了"。实测 -1004430867819 04:49-04:56 连刷 14 条，人已经在纠正它。
+  // "别说了"。实测 -1001000000005 04:49-04:56 连刷 14 条，人已经在纠正它。
   if (await tryCorrectionIntercept(job.chatId, formatted, judgeResult)) {
     closeKernel('completed', 'correction_intercept');
     return { completed: true };

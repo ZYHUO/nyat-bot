@@ -1,4 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
+import { dirname, resolve } from 'node:path';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
@@ -23,6 +24,7 @@ import { createMonitorApi } from './admin/monitor.js';
 import { startCronJobs, stopCronJobs, isStarted as isCronRunning } from './cron/scheduler.js';
 import { initBotTracker } from './tracking/interaction.js';
 import { isMemoryAvailable, warmEmbedder } from './memory/chroma.js';
+import { getMemoryEmbedder } from './memory/embedding.js';
 import { callAllowlistReviewModel } from './allowlist/ai-call.js';
 import { configFromEnv, defaultGetRecentContext } from './allowlist/bot-flow.js';
 import type { AllowlistConfig } from './allowlist/types.js';
@@ -30,7 +32,8 @@ import { getStartupOwnership, ownsMetaLoop, assertIngressHttpOwnership } from '.
 import { clearShutdownCheckpoint, writeShutdownCheckpoint } from './startup/shutdown-checkpoint.js';
 import { closeHttpServer } from './startup/close-http.js';
 import { StartupReadiness, registerReadinessRoute, registerReadinessLifecycle } from './startup/readiness.js';
-import { getIngressMode, installPollHeartbeat, startIngressWatchdog } from './ingress/failover.js';
+import { verifyDistIntegrity } from './startup/dist-integrity.js';
+import { getIngressMode, installPollHeartbeat, startBootWatchdog, startIngressWatchdog } from './ingress/failover.js';
 import {
   shouldRegisterBotCommands,
   shouldWarmMemory,
@@ -47,30 +50,18 @@ import { assertMetaIsolationReady } from './startup/meta-isolation.js';
 import { startOneBotRuntime, stopOneBotRuntime, pauseOneBotIngress, drainOneBotRecovery, getOneBotRuntimeStatus, validateOneBotConfig } from './platform/onebot-runtime.js';
 import { durableTelegramMiddleware, IngressNotAcceptedError, startInboxRecovery } from './ingress/durable.js';
 import type { Update } from 'grammy/types';
-import { startQqHeartBatchRecovery } from './meta/qq-heart-batch.js';
-import { processQqHeartBatch } from './meta/qq-heart-processor.js';
-import { closeTelegramHeartBatches, drainTelegramHeartBatches, startTelegramHeartBatchRecovery } from './meta/telegram-heart-batch.js';
-import { processTelegramHeartBatch } from './meta/telegram-heart-processor.js';
-import { isTelegramHeartBatchChat } from './meta/flags.js';
+
 import type { NyatDbHandle } from './nyatdb/index.js';
 
 import { installGlobalFetchProxy } from './shared/fetch-proxy.js';
 import { startDynamicLogLevel } from './shared/logger.js';
-
-/**
- * host-api 故意抛出的控制流错误——模型没 await 时会以 unhandledRejection 的形式
- * 冒到这里。它们不是 bug：发送预算用完 / 复读自己 / 传了非字符串 / 空文本。
- * 见 unhandledRejection handler 里的实测记录。
- */
-const SANDBOX_CONTROL_FLOW_RE: RegExp[] = [
-  /^sendText_limit:/,
-  /^sendText_non_string:/,
-  /^banned_word:/,
-  /^empty text$/,
-  /^echo_self_text/,
-];
+import { createProcessHandlers } from './shared/process-handlers.js';
 
 async function main(): Promise<void> {
+  startBootWatchdog(() => {});
+  // round 85：动态日志级别开关（redis xxb:log:level，30s 内生效，不用重启）。
+  // 必须在任何 logger.info 之前装，否则启动日志本身的级别是固定的。
+  startDynamicLogLevel();
   logger.info('xxb-ts starting…');
 
   // 1. Validate env
@@ -86,31 +77,34 @@ async function main(): Promise<void> {
   // A configured flag is not evidence that this service UID can create its
   // sandbox. Refuse to take over messages until the exact runtime passes.
   await assertMetaIsolationReady();
-  if (config.META_SUBAGENT_ENABLED) logger.info('Meta isolation preflight passed');
+  logger.info('Meta isolation preflight passed');
 
   // 1.2 Global fetch proxy (KVM 受限网络：TG/LLM/Gemini 全走 xray 出口；本地直连）
   if (installGlobalFetchProxy(config.GLOBAL_FETCH_PROXY)) {
     logger.info('Global fetch proxy enabled (local addrs direct)');
   }
 
-  // 1.3 round 85：动态日志级别开关（redis xxb:log:level，30s 内生效，不用重启）。
-  // 必须在任何 logger.info 之前装，否则启动日志本身的级别是固定的。
-  startDynamicLogLevel();
-
   // 1.5 Preload external skills
   void preloadSkills().catch(error => { logger.error({ err: error }, 'Skill preload failed'); });
 
-  // 2. Connect Redis
+  // 2. Connect Redis (idempotent: startDynamicLogLevel() may already have triggered lazyConnect)
   const redis = getRedis();
-  await redis.connect();
+  if (redis.status === 'wait') {
+    await redis.connect();
+  } else if (redis.status !== 'ready') {
+    await redis.ping();
+  }
   const stopPluginReloadListener = config.PLUGIN_SYSTEM_ENABLED
     ? startPluginReloadListener(() => reloadSkills())
     : () => {};
   let nyatDbForReadiness: NyatDbHandle | null = null;
+  const entrypoint = process.argv[1];
+  if (config.NYAT_RELEASE_ID && !entrypoint) throw new Error('release_entrypoint_missing');
+  const distDir = config.NYAT_RELEASE_ID ? dirname(resolve(entrypoint!)) : resolve('dist');
   const readiness = config.READINESS_ENABLED ? new StartupReadiness({
-    ownership, cronEnabled: config.CRON_ENABLED, metaEnabled: config.META_SUBAGENT_ENABLED,
+    ownership, cronEnabled: config.CRON_ENABLED, metaEnabled: true,
     tasksEnabled: config.TASK_EXECUTOR_ENABLED, oneBotEnabled: config.ONEBOT_ENABLED,
-    nyatDbEnabled: config.NYATDB_ENABLED,
+    nyatDbEnabled: config.NYATDB_ENABLED, memoryEnabled: shouldWarmMemory(ownership),
     releaseId: config.NYAT_RELEASE_ID, pid: process.pid, processStartedAt,
   }, {
     redis,
@@ -120,6 +114,17 @@ async function main(): Promise<void> {
       if (!nyatDbForReadiness) throw new Error('nyatdb_not_open');
       nyatDbForReadiness.stats();
     },
+    queryQdrant: async () => {
+      if (!(await isMemoryAvailable())) throw new Error('qdrant_unavailable');
+    },
+    queryEmbedder: async () => {
+      const embed = await getMemoryEmbedder();
+      const [vector] = await embed(['nyatbot readiness probe']);
+      if (!vector || vector.length !== 384 || vector.some(value => !Number.isFinite(value))) {
+        throw new Error('embedder_probe_invalid');
+      }
+    },
+    queryDist: () => { verifyDistIntegrity(distDir, config.NYAT_RELEASE_ID || undefined); },
     cronRunning: isCronRunning,
     metaRunning: isMetaLoopRunning,
     oneBotReady: () => getOneBotRuntimeStatus().state === 'ready',
@@ -159,11 +164,6 @@ async function main(): Promise<void> {
 
   // 3.5 Initialize bot interaction tracker
   initBotTracker();
-
-  // 3.9 启动看门狗：卡在启动中（实测：外网断 → getMe() 永久挂起）就响亮地退，
-  // 让 systemd 重启，而不是 systemctl is-active 报 active 地装活。
-  const { startBootWatchdog } = await import('./ingress/failover.js');
-  startBootWatchdog(() => {});
 
   // 4. Create bot (fetches bot identity via getMe)
   const bot = await createBot();
@@ -205,15 +205,6 @@ async function main(): Promise<void> {
 
   const stopTelegramRecovery = ownership.botIngress
     ? startInboxRecovery('telegram', entry => bot.handleUpdate(entry.payload as Update)) : () => {};
-  if (ownership.botIngress && config.META_TG_GROUP_COALESCE_CHAT_IDS.some(isTelegramHeartBatchChat)) {
-    startTelegramHeartBatchRecovery(processTelegramHeartBatch, () => bot.isInited());
-  }
-  if (ownership.botIngress) startQqHeartBatchRecovery(processQqHeartBatch, async () => {
-    if (!env().META_SUBAGENT_ENABLED || !env().HEART_ENABLED || !env().META_HEART_ENABLED || getOneBotRuntimeStatus().state !== 'ready') return false;
-    const { getSleepPhase } = await import('./tracking/sleep.js');
-    return await getSleepPhase() === 'awake';
-  });
-
   startOneBotRuntime(ownership.botIngress);
 
   // 8. Start BullMQ worker
@@ -222,10 +213,8 @@ async function main(): Promise<void> {
     const taskWorker = startTaskWorker();
     readiness?.watchWorker('messages', messageWorker);
     readiness?.watchWorker('tasks', taskWorker);
-    if (config.META_SUBAGENT_ENABLED) {
-      const codeActWorker = startCodeActWorker();
-      readiness?.watchWorker('codeact', codeActWorker);
-    }
+    const codeActWorker = startCodeActWorker();
+    readiness?.watchWorker('codeact', codeActWorker);
   } else {
     logger.info({ ownership }, 'Skipping worker startup in non-owner process');
   }
@@ -378,8 +367,8 @@ async function main(): Promise<void> {
   app.route('/monitor/api', monitorApi);
   app.use('/monitor/*', serveStatic({ root: './' }));
 
-  // Public plugin marketplace is opt-in and independent from local plugin admin.
-  // Anyone may browse/submit; publishing still requires AI + owner approval.
+  // Private mod marketplace is self-hosted and admin-only. Packages never upload
+  // to GitHub; owners import local JSON and approve it before installation.
   if (config.PLUGIN_MARKETPLACE_ENABLED) {
     const marketStore = new PluginMarketplaceStore(getDb());
     try {
@@ -397,10 +386,11 @@ async function main(): Promise<void> {
         adminToken: config.PLUGIN_MARKETPLACE_ADMIN_TOKEN,
         submitRatePerHour: config.PLUGIN_MARKETPLACE_SUBMIT_RATE_PER_HOUR,
         publicOrigin: config.PLUGIN_MARKETPLACE_PUBLIC_ORIGIN,
+        privateMode: true,
       },
     });
     app.route('/', marketApi);
-    app.get('/market', (c) => c.redirect('/market/'));
+    app.get('/market', (c) => c.redirect('/market/admin/'));
     app.get('/market/admin', (c) => c.redirect('/market/admin.html'));
     app.get('/market/admin/', (c) => c.redirect('/market/admin.html'));
     app.use('/market/*', async (c, next) => {
@@ -408,7 +398,7 @@ async function main(): Promise<void> {
       await next();
     });
     app.use('/market/*', serveStatic({ root: './web' }));
-    logger.info('Public plugin marketplace enabled at /market/');
+    logger.info('Private mod marketplace enabled at /market/admin/');
   }
 
   if (ownership.botIngress && config.WEBHOOK_URL && config.WEBHOOK_SECRET) {
@@ -511,25 +501,11 @@ async function main(): Promise<void> {
       // 在飞生成,最后才等 worker —— 旧顺序 closeWorker 在前,关机窗口内
       // 新消息持续打断→replan→起新 LLM 生成,30s 必然等不完。
       step('cron');
-      closeTelegramHeartBatches();
       pauseOneBotIngress();
       await stopTelegramRecovery();
       await drainOneBotRecovery();
       stopCronJobs();
       stopMetaLoop();
-      // 关机广播先于 stopBot:中止全部在飞主回合生成(actor 收到 Shutdown
-      // abort 后把锚点条目回 pending 供重启重放)—— TG 链路挂死时 stopBot
-      // 可能拖延,不能让它推迟广播(review 加固 #1)。广播是同步的,窗口内
-      // 新注册的生成拿到的是预中止信号。
-      step('abort-generations');
-      try {
-        const { abortAllGenerations } = await import('./pipeline/turn/abort-registry.js');
-        abortAllGenerations();
-      } catch { /* non-critical */ }
-      try {
-        const { drainSelfContinuations } = await import('./pipeline/turn/self-continue.js');
-        await drainSelfContinuations();
-      } catch { /* non-critical */ }
       // grammY stop() 只中止 getUpdates 长轮询并保存 offset,bot.api 仍可用
       // —— 在飞 job 的 sendMessage 不受影响(旧注释"worker 先关,job 还要
       // 用 bot 发消息"的前提不成立)。窗口内到达的消息停在 TG 服务端队列,
@@ -540,9 +516,6 @@ async function main(): Promise<void> {
       await closeHttpServer(server);
       const { drainIngressTasks } = await import('./ingress/background.js');
       await drainIngressTasks();
-      await drainTelegramHeartBatches();
-      const { drainQqHeartBatches } = await import('./meta/qq-heart-batch.js');
-      await drainQqHeartBatches();
       // Flush user-profile write buffers before closing DB
       try {
         const { _flushAllBuffers } = await import('./tracking/user-profile.js');
@@ -586,26 +559,9 @@ async function main(): Promise<void> {
     process.exit(0);
   };
 
-  process.on('unhandledRejection', (reason) => {
-    // 沙盒 API 的**控制流拒绝**不是 bug，不该占着 error 级。
-    //
-    // 2026-09-21 实测：这两个 handler 一天刷 130 条 error，其中 86 条是
-    // `sendText_limit:6`、44 条是 `echo_self_text`——全是 host-api **故意**抛的：
-    // 发送预算用完、模型复读自己、文本不是字符串。模型在 CodeAct 里写了
-    // `telegram.sendText(...)` 却没 await，这些拒绝就变成 unhandledRejection。
-    //
-    // 代价不是噪音本身，而是**狼来了**：error 级一天 130 条假警报，
-    // 真故障会被训化成背景音。所以已知的控制流形状降到 info，其余保持 error。
-    const msg = reason instanceof Error ? reason.message : String(reason);
-    if (SANDBOX_CONTROL_FLOW_RE.some((re) => re.test(msg))) {
-      logger.info({ err: reason }, 'Unhandled rejection from sandbox control flow (expected)');
-      return;
-    }
-    logger.error({ err: reason }, 'Unhandled promise rejection (non-fatal)');
-  });
-  process.on('uncaughtException', (err) => {
-    logger.error({ err }, 'Uncaught exception (non-fatal)');
-  });
+  const processHandlers = createProcessHandlers({ logger });
+  process.on('unhandledRejection', processHandlers.unhandledRejection);
+  process.on('uncaughtException', processHandlers.uncaughtException);
 
   registerReadinessLifecycle(readiness, shutdown);
 }

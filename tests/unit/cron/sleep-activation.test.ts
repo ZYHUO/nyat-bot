@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { config, store, recent, members, send, groups, sleepPhase, pending, take, schedule, append } = vi.hoisted(() => ({
+const { config, store, recent, members, send, groups, sleepPhase, pending, take, ingest } = vi.hoisted(() => ({
   config: { SLEEP_SCHEDULE_ENABLED: true, SLEEP_ANNOUNCE_ENABLED: true, ALLOWLIST_ENABLED: false,
     TURN_PROACTIVE_ENABLED: false, SLEEP_BEDTIME_GUARD_ENABLED: false, PROACTIVE_ACTIVATED_AT_SEC: 0 },
   store: new Map<string, string>(), recent: vi.fn(), members: vi.fn(), send: vi.fn(), groups: vi.fn(),
-  sleepPhase: vi.fn(), pending: vi.fn(), take: vi.fn(), schedule: vi.fn(), append: vi.fn(),
+  sleepPhase: vi.fn(), pending: vi.fn(), take: vi.fn(), ingest: vi.fn(),
 }));
 vi.mock('../../../src/env.js', () => ({ env: () => config }));
 vi.mock('../../../src/db/redis.js', () => ({ getRedis: () => ({
@@ -20,10 +20,9 @@ vi.mock('../../../src/tracking/sleep.js', () => ({ getSleepPhase: sleepPhase, ni
 vi.mock('../../../src/tracking/life-state.js', () => ({ setBedtimeShift: vi.fn(), effectiveSleepMin: () => 1380, daySchedule: () => ({ wakeMin: 420 }) }));
 vi.mock('../../../src/tracking/speech-meter.js', () => ({ getSpeechCounts: vi.fn(async () => ({ todayDate: '2026-11-14', prevDate: '2026-11-13', today: 0, prev: 0 })), bedtimeShiftFromCount: () => 0, bjDateStr: () => '2026-11-14' }));
 vi.mock('../../../src/tracking/sleep-queue.js', () => ({ peekSleepQueues: pending, takeSleepPending: take, clearSleepPending: vi.fn(), ADDRESSED_RULES_FOR_PRIORITY: new Set(['mention_self']) }));
-vi.mock('../../../src/pipeline/turn/buffer.js', () => ({ appendPending: append }));
-vi.mock('../../../src/queue/turn-scheduler.js', () => ({ scheduleTurn: schedule }));
-vi.mock('../../../src/pipeline/turn/flags.js', () => ({ isTurnActorChat: () => true }));
-vi.mock('../../../src/meta/flags.js', () => ({ isMetaSubagentChat: () => false }));
+vi.mock('../../../src/meta/flags.js', () => ({ isMetaSubagentChat: () => true }));
+vi.mock('../../../src/meta/attention.js', () => ({ getAttentionAccumulator: () => ({ ingestAsync: ingest }) }));
+vi.mock('../../../src/pipeline/formatter.js', () => ({ formatMessage: () => ({ textContent: 'catch-up' }) }));
 vi.mock('../../../src/pipeline/turn/proactive-turn.js', () => ({ generatePersonaProactiveText: vi.fn() }));
 vi.mock('../../../src/bot/bot.js', () => ({ getBotUid: () => 999 }));
 vi.mock('../../../src/allowlist/allowlist.js', () => ({ isGroupAllowed: vi.fn(async () => true) }));
@@ -64,7 +63,6 @@ describe('sleep cycle activation boundaries', () => {
     take.mockResolvedValue([{ entry: { chatId: -400, messageId: 7, update: {}, enqueuedAt: Date.now() }, rule: 'mention_self', ts: Date.now() / 1000 }]);
     await runSleepCycle();
     expect(take).toHaveBeenCalledTimes(1); expect(take).toHaveBeenCalledWith(-400);
-    expect(append).toHaveBeenCalledWith(expect.objectContaining({ chatId: -400, sleepCatchup: true }));
-    expect(schedule).toHaveBeenCalledWith(-400, expect.objectContaining({ anchorMessageId: 7 }));
+    expect(ingest).toHaveBeenCalledWith(expect.objectContaining({ chatId: -400, messageId: 7, layer: 'L0', reason: 'sleep_catchup:mention_self' }));
   });
 });

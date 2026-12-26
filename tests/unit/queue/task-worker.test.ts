@@ -25,7 +25,7 @@ import { executeTask } from '../../../src/queue/task-worker.js';
 import { createTask, getTask, cancelTask, listResearchSteps } from '../../../src/agent/task-store.js';
 import { getTaskEvidence } from '../../../src/agent/task-evidence-store.js';
 
-const CHAT_ID = 6251541967;
+const CHAT_ID = 1000000001;
 const SUMMARY = '东京今日有雨，22-28度，出门带伞。';
 function ok(snippet = '东京天气下雨，26度。'): WebSearchOutcome {
   return { status: 'ok', provider: 'DDG-Lite', results: [{ title: '天气预报', snippet, url: 'https://example.org/weather' }],

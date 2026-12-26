@@ -124,6 +124,9 @@ class BackupControllerTests(unittest.TestCase):
         self.assertFalse(result['restored'])
         self.assertTrue(any('cryptcheck' in args for args in calls))
         self.assertLess(next(i for i, args in enumerate(calls) if 'cryptcheck' in args), next(i for i, args in enumerate(calls) if 'copyto' in args))
+        for args in calls:
+            if 'copy' in args or 'cryptcheck' in args:
+                self.assertIn('CAPTURE_ACTIVE.json', args)
 
     def test_writer_is_restarted_when_checkpoint_proof_is_missing(self):
         states = iter([{'ActiveState': 'active', 'MainPID': '123'}, {'ActiveState': 'inactive', 'MainPID': '0', 'ExecMainStatus': '0'}, {'ActiveState': 'active', 'MainPID': '124'}])
@@ -372,6 +375,22 @@ with backup.stopped_writers(config, sys.argv[3]): pass
         return {**self.writer_config, 'staging_root': str(staging),
                 'schedule_receipt': str(self.root / 'schedule.json'), 'lock_file': str(self.root / 'deploy.lock')}
 
+    def local_config(self):
+        project = self.root / 'project'; project.mkdir(exist_ok=True)
+        sqlite_path = project / 'live.db'; sqlite_path.touch()
+        staging = self.root / 'local-staging'; staging.mkdir(exist_ok=True, mode=0o700)
+        quarantine = self.root / 'local-quarantine'; quarantine.mkdir(exist_ok=True, mode=0o700)
+        return {**self.writer_config, 'project_root': str(project), 'sqlite_path': str(sqlite_path),
+                'staging_root': str(staging), 'quarantine_root': str(quarantine), 'archives': [],
+                'local_retention': {'enabled': True, **backup.LOCAL_RETENTION}}
+
+    def failed_generation(self, config, at, nonce='abcdef123456'):
+        directory = self.finalized_generation(config, at, nonce)
+        (directory / 'COMPLETE.json').unlink()
+        backup.write_json(directory / 'FAILED.json', {'version': 1, 'runId': directory.name,
+                          'failedUtc': at.isoformat(), 'errorType': 'RuntimeError'})
+        return directory
+
     def finalized_generation(self, config, at, nonce='abcdef123456'):
         directory = self.generation()
         manifest = json.loads((directory / 'manifest.json').read_text())
@@ -465,6 +484,116 @@ with backup.stopped_writers(config, sys.argv[3]): pass
         with patch.object(backup, 'validate_encrypted_drive'), patch.object(backup, 'rclone_command', side_effect=run):
             with self.assertRaises(backup.BackupInterrupted): backup.upload_generation(generation, config)
         self.assertFalse((generation / 'COMPLETE.json').exists())
+
+    def test_local_retention_defaults_are_bounded_and_invalid_policies_fail_closed(self):
+        policy = backup.local_retention_policy({})
+        self.assertTrue(policy['enabled'])
+        self.assertEqual(policy['max_success_generations'], 3)
+        self.assertEqual(policy['max_failed_generations'], 1)
+        for value in (0, -1, True, 1001):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(RuntimeError, 'local_retention_policy_invalid'):
+                    backup.local_retention_policy({'local_retention': {'enabled': True, **backup.LOCAL_RETENTION,
+                                                                      'max_success_generations': value}})
+
+    def test_local_success_generations_are_capped_and_protected_current_survives(self):
+        config = self.local_config(); at = dt.datetime.fromisoformat('2026-11-15T12:00:00+00:00')
+        config['local_retention']['max_success_generations'] = 2
+        oldest = self.finalized_generation(config, at - dt.timedelta(hours=2), 'abcdef123450')
+        middle = self.finalized_generation(config, at - dt.timedelta(hours=1), 'abcdef123451')
+        current = self.finalized_generation(config, at, 'abcdef123452')
+        for index in range(4):
+            backup.write_json(Path(config['staging_root']) / f'retention-nyatbot-20261115T12000{index}Z-abcdef12345{index}.json', {'index': index})
+        result = backup.cleanup_local_staging(config, now=at + dt.timedelta(minutes=1))
+        self.assertEqual(result['successDeleted'], 1); self.assertEqual(result['reportsDeleted'], 2)
+        self.assertFalse(oldest.exists()); self.assertTrue(middle.exists()); self.assertTrue(current.exists())
+        config['local_retention']['max_success_generations'] = 1
+        backup.cleanup_local_staging(config, protect_run_id=oldest.name if oldest.exists() else middle.name,
+                                     now=at + dt.timedelta(minutes=2))
+        self.assertTrue(current.exists())
+
+    def test_local_failed_generations_are_capped_and_expired_failures_are_deleted(self):
+        config = self.local_config(); at = dt.datetime.fromisoformat('2026-11-15T12:00:00+00:00')
+        old = self.failed_generation(config, at - dt.timedelta(days=2), 'abcdef123450')
+        recent = self.failed_generation(config, at - dt.timedelta(hours=1), 'abcdef123451')
+        result = backup.cleanup_local_staging(config, now=at)
+        self.assertEqual(result['failedDeleted'], 1)
+        self.assertFalse(old.exists()); self.assertTrue(recent.exists())
+        config['local_retention']['max_failed_generations'] = 1
+        result = backup.cleanup_local_staging(config, now=at + dt.timedelta(days=2))
+        self.assertEqual(result['failedDeleted'], 1); self.assertFalse(recent.exists())
+        older = self.failed_generation(config, at + dt.timedelta(days=1), 'abcdef123452')
+        current = self.failed_generation(config, at + dt.timedelta(days=2), 'abcdef123453')
+        config['local_retention']['max_failed_generations'] = 0
+        result = backup.cleanup_local_staging(config, protect_run_id=current.name, now=at + dt.timedelta(days=2, minutes=1))
+        self.assertEqual(result['failedDeleted'], 1); self.assertFalse(older.exists()); self.assertTrue(current.exists())
+
+    def test_incomplete_local_generation_is_quarantined_without_touching_unknown_entries(self):
+        config = self.local_config(); at = dt.datetime.fromisoformat('2026-11-15T12:00:00+00:00')
+        run_id = 'nyatbot-20261115T120000Z-abcdef123456'
+        incomplete = Path(config['staging_root']) / run_id; incomplete.mkdir(mode=0o700)
+        (incomplete / 'partial.db').write_bytes(b'PRIVATE_PARTIAL_CANARY')
+        unknown = Path(config['staging_root']) / 'unrelated-directory'; unknown.mkdir()
+        (unknown / 'keep.txt').write_text('preserve')
+        result = backup.cleanup_local_staging(config, now=at)
+        self.assertEqual(len(result['quarantined']), 1)
+        self.assertFalse(incomplete.exists()); self.assertTrue((unknown / 'keep.txt').exists())
+        quarantined = Path(config['quarantine_root']) / result['quarantined'][0]
+        marker = json.loads((quarantined / 'QUARANTINE.json').read_text())
+        self.assertEqual(marker['runId'], run_id); self.assertEqual(marker['reason'], 'incomplete_local_generation')
+        self.assertEqual((quarantined / 'partial.db').read_bytes(), b'PRIVATE_PARTIAL_CANARY')
+
+    def test_active_capture_is_not_quarantined_and_quarantine_is_bounded(self):
+        config = self.local_config(); at = dt.datetime.fromisoformat('2026-11-15T12:00:00+00:00')
+        run_id = 'nyatbot-20261115T120000Z-abcdef123456'
+        active = Path(config['staging_root']) / run_id; active.mkdir(mode=0o700)
+        backup.write_json(active / 'CAPTURE_ACTIVE.json', {'version': 1, 'runId': run_id,
+                          'pid': os.getpid(), 'startedUtc': at.isoformat()})
+        result = backup.cleanup_local_staging(config, now=at)
+        self.assertEqual(result['quarantined'], []); self.assertTrue(active.exists())
+        (active / 'CAPTURE_ACTIVE.json').unlink()
+        backup.cleanup_local_staging(config, now=at)
+        self.assertFalse(active.exists())
+        root = Path(config['quarantine_root'])
+        for index in range(3):
+            name = f'nyatbot-20261114T120000Z-abcdef12345{index}-quarantine-abcdef123456'
+            path = root / name; path.mkdir()
+            backup.write_json(path / 'QUARANTINE.json', {'version': 1,
+                              'runId': name.split('-quarantine-', 1)[0],
+                              'quarantinedUtc': (at - dt.timedelta(days=index + 1)).isoformat()})
+        unrelated = root / 'restore-manual'; unrelated.mkdir(); (unrelated / 'keep').write_text('keep')
+        config['local_retention']['max_quarantine_generations'] = 1
+        deleted = backup.prune_local_quarantine(config, at)
+        self.assertEqual(deleted, 3); self.assertTrue(unrelated.exists())
+
+    def test_capture_failure_marks_failed_generation_and_removes_active_marker(self):
+        config = self.local_config(); config.update({
+            'release': 'a' * 40, 'embedding': {'model': 'synthetic/model', 'dimensions': 384, 'collection': 'memory'},
+            'lock_file': str(self.root / 'deploy.lock'), 'min_free_bytes': 0,
+            'redis': {'binary': 'redis-cli', 'port': 1}, 'qdrant': {}, 'archives': []})
+        @contextlib.contextmanager
+        def stopped(_config, _run):
+            yield []
+        with patch.object(backup, 'recover_writers'), patch.object(backup, 'stopped_writers', side_effect=stopped), patch.object(backup, 'snapshot_sqlite', side_effect=RuntimeError('synthetic_capture_failure')):
+            with self.assertRaisesRegex(RuntimeError, 'synthetic_capture_failure'): backup.capture(config, local_only=True)
+        generations = [path for path in Path(config['staging_root']).iterdir() if backup.RUN_RE.fullmatch(path.name)]
+        self.assertEqual(len(generations), 1)
+        self.assertFalse((generations[0] / 'CAPTURE_ACTIVE.json').exists())
+        self.assertEqual(json.loads((generations[0] / 'FAILED.json').read_text())['errorType'], 'RuntimeError')
+
+    def test_skipped_schedule_still_runs_local_cleanup(self):
+        config = self.schedule_config(); at = dt.datetime.fromisoformat('2026-11-14T20:00:00+00:00')
+        self.finalized_generation(config, at)
+        incomplete = Path(config['staging_root']) / 'nyatbot-20261114T150000Z-abcdef123456'
+        incomplete.mkdir(); (incomplete / 'partial').write_text('partial')
+        config['quarantine_root'] = str(self.root / 'schedule-quarantine')
+        Path(config['quarantine_root']).mkdir(mode=0o700)
+        config.update({'project_root': str(self.root / 'project'),
+                       'sqlite_path': str(self.root / 'project' / 'live.db'), 'archives': []})
+        Path(config['project_root']).mkdir(exist_ok=True); Path(config['sqlite_path']).touch()
+        with patch.object(backup, 'exclusive_lock', side_effect=lambda _path: contextlib.nullcontext()), patch.object(backup, 'capture') as capture:
+            result = backup.capture_if_due(config, at)
+        self.assertTrue(result['skipped']); capture.assert_not_called(); self.assertFalse(incomplete.exists())
 
     def retention_fixture(self):
         now = dt.datetime.fromisoformat('2026-11-15T12:00:00+00:00')
@@ -694,6 +823,8 @@ with backup.stopped_writers(config, sys.argv[3]): pass
             self.assertEqual(archive.extractfile('note.txt').read(), b'snapshot-before-restart')
         self.assertEqual(document.read_text(), 'changed-after-restart')
         self.assertFalse(list(result.glob('*.tar')))
+        self.assertTrue((result / 'LOCAL_COMPLETE.json').exists())
+        self.assertEqual(backup.local_generation_state(result, dt.datetime.now(dt.timezone.utc))['state'], 'success')
         self.assertEqual(json.loads((result / 'manifest.json').read_text())['watermarks']['memorySources'], {'present': False})
 
 

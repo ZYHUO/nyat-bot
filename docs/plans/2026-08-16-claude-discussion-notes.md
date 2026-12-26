@@ -1,6 +1,6 @@
 # Claude 讨论内容整理 (2026-08-16, 链接 b3f435ec)
 来源: claude.ai/share/b3f435ec-55ea-4f14-a70f-75ce595dc522
-获取方式: socks2(82.108.198.149:1080) → 本地 http 转发(127.0.0.1:18080) → headless chrome 渲染
+获取方式: socks2(203.0.113.20:1080) → 本地 http 转发(127.0.0.1:18080) → headless chrome 渲染
 
 ## 已入 plan(Phase 7-12, 已实现 ✅)
 L1 原则级经验 / L2 Context rot / L3 LoSoNA / L4 ToM / L5 情绪惯性(已存在撤销) / L6 记忆陈旧

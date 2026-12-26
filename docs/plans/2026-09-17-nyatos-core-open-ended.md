@@ -42,7 +42,7 @@ NyatBot 现在**不是一个认知系统**，而是一个 chatLLM 外面套了�
 > | `/new` | `maimai_liz_bot` |
 > | `/dc` | `KinhRoBot` / `nmnmfunbot` |
 > | `/spam` `/music` | `nmnmfunbot` / `Music163bot` |
-> | `/geo` | `uzumaru_geoip_bot` |
+> | `/geo` | `example_geoip_bot` |
 > | `/hb` `/in` `/muuu` `/muu` | 无画像（同样是群内其他 bot 的命令） |
 > | `/cards` | **NyatBot 自己的白名单命令**（唯一真 bug 命中） |
 >

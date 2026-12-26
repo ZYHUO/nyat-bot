@@ -63,7 +63,7 @@ async function main(): Promise<void> {
   const MSG = Number(process.env.BENCH_MSGS ?? 100_000);
   const CONC = Number(process.env.CONCURRENCY ?? 100);
   const N = Number(process.env.BENCH_N ?? 2000);
-  const chatId = -1002767093213;
+  const chatId = -1001000000014;
   const dir = mkdtempSync(join(tmpdir(), 'nyat-pk-'));
 
   console.log(`\n=== seed ${MSG.toLocaleString()} msgs · concurrency=${CONC} · lookups=${N} ===\n`);

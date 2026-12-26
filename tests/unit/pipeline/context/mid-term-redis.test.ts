@@ -19,8 +19,9 @@ import { getMidTermBlock, maybeCompressMidTerm } from '../../../../src/pipeline/
 
 // Explicit opt-in: fresh port=0/socket-only server, never existing REDIS_URL/data.
 const serverPath = process.env['NYATBOT_TEST_REDIS_SERVER'];
+const requireRedis = process.env['NYATBOT_REQUIRE_REDIS_TEST'] === '1';
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-describe.skipIf(!serverPath)('MTM coverage against actual isolated Redis Lua', () => {
+describe.skipIf(!serverPath && !requireRedis)('MTM coverage against actual isolated Redis Lua', () => {
   let child: ChildProcess | undefined, dir: string | undefined, redis: Redis;
   const chat = -987654;
   const scope = resolveStorageScope(chat)!;
@@ -28,7 +29,9 @@ describe.skipIf(!serverPath)('MTM coverage against actual isolated Redis Lua', (
   const mtm = `xxb:mtm:v3:${contextStorageKey(scope)}`;
   const entries = Array.from({ length: 8 }, (_, i) => JSON.stringify({ contextScope: scope, role: 'user', uid: 77, fullName: '合成作者', textContent: `合成内容 ${i}`, messageId: i + 1, timestamp: 1000 + i }));
   beforeAll(async () => {
-    if (!serverPath || !isAbsolute(serverPath)) throw new Error('Test Redis path must be absolute');
+    if (!serverPath || !isAbsolute(serverPath)) {
+      throw new Error('NYATBOT_REQUIRE_REDIS_TEST=1 requires an absolute NYATBOT_TEST_REDIS_SERVER path');
+    }
     dir = await mkdtemp(join(tmpdir(), 'nyat-mtm-test-'));
     const socket = join(dir, 'redis.sock');
     let startupError: Error | undefined;

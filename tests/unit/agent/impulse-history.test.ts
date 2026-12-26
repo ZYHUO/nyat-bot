@@ -16,7 +16,7 @@ const { getRecentImpulses } = await import('../../../src/agent/impulse-history.j
 
 describe('getRecentImpulses', () => {
   it('reads the shadow ledger back out, preserving the bot own words', () => {
-    const out = getRecentImpulses(-1002943259956, 4, 90);
+    const out = getRecentImpulses(-1001000000012, 4, 90);
     expect(out).toHaveLength(2); // failed + unparseable are not impulses
     expect(out[0]).toEqual({
       atSec: 1000,
@@ -27,13 +27,13 @@ describe('getRecentImpulses', () => {
   });
 
   it('honours the limit', () => {
-    expect(getRecentImpulses(-1002943259956, 1, 90)).toHaveLength(1);
+    expect(getRecentImpulses(-1001000000012, 1, 90)).toHaveLength(1);
   });
 
   it('returns empty when the ledger is unreadable (fail-soft)', () => {
     prepareMock.mockImplementationOnce(() => {
       throw new Error('no such table');
     });
-    expect(getRecentImpulses(-1002943259956)).toEqual([]);
+    expect(getRecentImpulses(-1001000000012)).toEqual([]);
   });
 });

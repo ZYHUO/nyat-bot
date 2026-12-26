@@ -19,8 +19,8 @@ const DRY = args.includes('--dry');
 const chatsArg = args.find((a) => a.startsWith('--chats='));
 const CHATS = chatsArg
   ? chatsArg.slice(8).split(',').map(Number).filter((n) => n < 0)
-  : [-1003931124139, -1003022727627, -1002450361141, -1003579270814, -1002767093213,
-     -1003778222462, -1003184176508, -1003350411234, -1002683458784];
+  : [-1001000000006, -1001000000018, -1001000000011, -1001234567890, -1001000000014,
+     -1001000000017, -1001000000002, -1001000000003, -1001000000013];
 
 async function main(): Promise<void> {
   console.log(`backfill start dry=${DRY} chats=${CHATS.length}`);

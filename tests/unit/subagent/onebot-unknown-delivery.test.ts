@@ -75,7 +75,7 @@ vi.mock('../../../src/agent/social-predictions.js', () => ({ recordSocialDeliver
 vi.mock('../../../src/agent/task-progress.js', () => ({ markTaskVisible: vi.fn() }));
 vi.mock('../../../src/tracking/self-history.js', () => ({ recordSelfReply: vi.fn(), getRecentBotTextsInChat: () => [] }));
 vi.mock('../../../src/subagent/room-awareness.js', () => ({ renderRoomAwareness: async () => ({ text: '', signals: [] }) }));
-vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn() }));
+vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn(), observeHistogram: vi.fn() }));
 vi.mock('../../../src/memory/chroma.js', () => ({ searchMemory: vi.fn(async () => []), searchMemoryByUser: vi.fn(async () => []),
   memorizeAcknowledgedDelivery: f.memoryAck }));
 vi.mock('../../../src/knowledge/sticker/store.js', () => ({ getReadyStickersByIntent: () => [] }));
@@ -94,7 +94,8 @@ vi.mock('../../../src/context-engine/index.js', () => ({
 }));
 vi.mock('../../../src/subagent/prompt-inputs.js', () => ({ collectPromptInputs: async () => ({
   journal: '', journalChannelLink: null, scratchBlock: '', chatStyleLine: '', identity: '', masterBlock: '',
-  recentCtx: '', permanent: '', roster: '', targetBlock: '', memoryBlock: '', selfStateLine: '', systemPrompt: '',
+  recentCtx: '', permanent: '', roster: '', targetBlock: '', memoryBlock: '', selfStateLine: '',
+  stableSystemPrompt: '', dynamicSystemPrompt: '',
   injectedExperienceIds: [], injectedSkillIds: [], injectedPolicyIds: [], groundingBlock: '', relationshipBlock: '',
   workspaceBlock: '', learnedBlock: '',
 }) }));

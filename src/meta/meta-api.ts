@@ -8,9 +8,19 @@ import { isTaskWaitRecoveryCurrent, selectWaitRecovery } from './wait-recovery-f
 import type { WaitRecoverySource } from './wait-recovery-fence.js';
 import { isMetaSubagentChat } from "./flags.js";
 import { dispatchCodeActTaskViaAgency } from "../agent/agency-codeact-dispatch.js";
-import { recordMetaDispatchObservation } from "../agent/agency-meta-observation.js";
+import { isTelegramTextDenied } from '../bot/sender/text-rights.js';
+import { enqueueAgencyShadowObservation } from "../agent/agency-shadow-outbox.js";
 import { recordMetaActionObservation } from "../agent/agency-meta-actions.js";
+import type { AffectEpisode } from "../agent/nyatos-contracts.js";
+import { defaultAffectExpiresAt } from "../agent/affect.js";
 import { env } from "../env.js";
+import {
+  claimActionDispatch,
+  cognitiveReceiptsEnabledFor,
+  recordActionReceipt,
+  recordSilenceReceipt,
+} from "../agent/cognitive-receipts.js";
+import { buildRootCorrelationKey } from "../agent/cognitive-correlation.js";
 import { bindQQParticipationTask } from './qq-assignment-binding.js';
 import { isKernelShadowChat, kernelShadowConfig } from "../agent/cognitive-kernel.js";
 import {
@@ -36,6 +46,8 @@ export interface DispatchArgs {
   messageThreadId?: number;
   /** Durable Telegram event used to anchor this task's workspace. */
   cognitiveAnchorEventId?: string;
+  /** Earliest attention ingest timestamp for this chat (ms), for ingress→ACK latency. */
+  ingressAt?: number;
   /**
    * 跳过 dispatch 期 timing gate。autoDispatchL0 已自带 gate（非 L0 时）所以
    * 必须传 true 防双重裁决；工作型 dispatch（日记 ack 等 direct 回应）也可传。
@@ -61,6 +73,7 @@ export function buildMetaApiContext(opts?: {
   defaultPendingIntents?: Map<number, PendingIntentRef>;
   waitRecoverySources?: readonly WaitRecoverySource[];
   defaultQQAssignmentIds?: Map<number, string>;
+  defaultIngressAt?: Map<number, number>;
 }): Record<string, unknown> {
   const state = getGlobalState();
   const inferredCandidates = new Set([
@@ -141,7 +154,7 @@ export function buildMetaApiContext(opts?: {
         quoteMessageIds: readonly number[] = observationQuotes,
         taskId?: string,
       ): void => {
-        void recordMetaDispatchObservation({
+        enqueueAgencyShadowObservation({
           chatId: cid,
           layer,
           quoteMessageIds,
@@ -151,11 +164,6 @@ export function buildMetaApiContext(opts?: {
           taskId,
           decision,
           decisionReason: reason,
-        }).catch((err: unknown) => {
-          logger.debug(
-            { err, chatId: cid, layer, decision, reason },
-            "Meta decision observation failed (non-critical)",
-          );
         });
         // Phase 1 SocialAct shadow: keep Meta's dispatch proposal in the same
         // action ledger as Heart/Reply. The explicit env flag is checked here
@@ -163,14 +171,60 @@ export function buildMetaApiContext(opts?: {
         const messageId = quoteMessageIds[0];
         let shadowEnabled = false;
         let shadowChatIds: number[] = [];
+        let dualCoreEnabled = false;
+        let dualCoreChatIds: number[] = [];
         try {
           const current = env();
           shadowEnabled = current.SOCIAL_ACT_SHADOW_ENABLED;
           shadowChatIds = current.SOCIAL_ACT_SHADOW_CHAT_IDS;
+          dualCoreEnabled = current.SOCIAL_DUAL_CORE_ENABLED === true;
+          dualCoreChatIds = current.SOCIAL_DUAL_CORE_CHAT_IDS;
         } catch {
           shadowEnabled = false;
+          dualCoreEnabled = false;
         }
-        if (messageId !== undefined && shadowEnabled && (shadowChatIds.length === 0 || shadowChatIds.includes(cid))) {
+        const dualCoreActive = messageId !== undefined && dualCoreEnabled
+          && (dualCoreChatIds.length === 0 || dualCoreChatIds.includes(cid));
+        if (dualCoreActive) {
+          // AGI capability 3 Deep Core: Meta's LLM decision is the Deep Core
+          // candidate set. The router arbitrates exactly one executable plan
+          // and records it with host-owned routing; blocked/skipped decisions
+          // also close out with a terminal outcome. Metadata only, no executor.
+          const routingReason = (reason?.trim().replace(/\s+/g, '_') || `meta_${decision}`).slice(0, 120);
+          void import("../agent/social-act.js")
+            .then(async (socialAct) => {
+              const router = await import("../agent/social-act-router.js");
+              const recorded = router.recordMetaDeepCoreSocialAct({
+                chatId: cid,
+                messageId,
+                layer,
+                decision,
+                ...(reason ? { decisionReason: reason } : {}),
+                contentDirection: args.contentDirection,
+                ...(args.targetUserId ? { targetUserId: args.targetUserId } : {}),
+                interrupt: args.interrupt === true,
+                ...(observationAnchor ? { cognitiveAnchorEventId: observationAnchor } : {}),
+                ...(taskId ? { taskId } : {}),
+                ...(args.messageThreadId ? { threadId: args.messageThreadId } : {}),
+                routingReason,
+                ...(args.targetUserId ? { userId: args.targetUserId } : {}),
+              });
+              if (!recorded) return;
+              if (decision === 'blocked' || decision === 'skipped') {
+                socialAct.recordLegacySocialActOutcome({
+                  chatId: cid,
+                  messageId,
+                  status: decision === 'blocked' ? 'blocked' : 'silent',
+                  ...(reason ? { reason } : {}),
+                  completedAt: Math.floor(Date.now() / 1000),
+                  targetMessageIds: [messageId],
+                });
+              }
+            })
+            .catch((err: unknown) => {
+              logger.debug({ err, chatId: cid, messageId }, "Meta SocialAct deep-core record failed (non-critical)");
+            });
+        } else if (messageId !== undefined && shadowEnabled && (shadowChatIds.length === 0 || shadowChatIds.includes(cid))) {
           void import("../agent/social-act.js")
             .then(({ recordMetaSocialActShadow }) => recordMetaSocialActShadow({
               chatId: cid,
@@ -253,6 +307,72 @@ export function buildMetaApiContext(opts?: {
             logger.debug({ err, chatId: cid, messageId }, "Meta kernel bridge failed (non-critical)");
           }
         }
+
+        // Unified cognitive receipts (AGI capability 1, default OFF). One root
+        // correlation ties this Meta decision to the later delivery/silence
+        // receipts; blocked/skipped decisions also leave a silence reason.
+        if (cognitiveReceiptsEnabledFor(cid)) {
+          try {
+            const scope = { visibility: "chat" as const, chatId: cid };
+            const receiptActionId = `meta_dispatch:${taskId ?? `${cid}:${messageId ?? observationAnchor ?? "attention"}`}`;
+            const rootKey = buildRootCorrelationKey({
+              ...(observationAnchor ? { anchorEventId: observationAnchor } : {}),
+              chatId: cid,
+              ...(messageId !== undefined ? { messageId } : {}),
+              ...(taskId ? { taskId } : {}),
+            });
+            const base = {
+              ...(rootKey ? { rootKey } : {}),
+              scope,
+              ...(messageId !== undefined ? { messageId } : {}),
+              ...(taskId ? { taskId } : {}),
+            };
+            recordActionReceipt({
+              ...base,
+              actionId: receiptActionId,
+              kind: "meta_dispatch",
+              stage: decision,
+              ...(reason ? { reason } : {}),
+            });
+            if (decision !== "proposed") {
+              recordSilenceReceipt({
+                ...(rootKey ? { rootKey } : {}),
+                chatId: cid,
+                stage: "meta_decision",
+                reason: reason ?? decision,
+                ...(messageId !== undefined ? { messageId } : {}),
+                ...(taskId ? { taskId } : {}),
+              });
+            }
+          } catch (err) {
+            logger.debug({ err, chatId: cid, messageId }, "Meta cognitive receipt failed (non-critical)");
+          }
+        }
+      };
+      const recordDispatchReceipt = (taskId: string, quoteMessageIds: readonly number[]): void => {
+        if (!cognitiveReceiptsEnabledFor(cid)) return;
+        try {
+          const messageId = quoteMessageIds[0];
+          const scope = { visibility: "chat" as const, chatId: cid };
+          const rootKey = buildRootCorrelationKey({
+            ...(observationAnchor ? { anchorEventId: observationAnchor } : {}),
+            chatId: cid,
+            ...(messageId !== undefined ? { messageId } : {}),
+            taskId,
+          });
+          recordActionReceipt({
+            ...(rootKey ? { rootKey } : {}),
+            scope,
+            actionId: `meta_dispatch:${taskId}`,
+            kind: "meta_dispatch",
+            stage: "dispatched",
+            reason: "queued",
+            taskId,
+            ...(messageId !== undefined ? { messageId } : {}),
+          });
+        } catch (err) {
+          logger.debug({ err, chatId: cid, taskId }, "Meta dispatch receipt failed (non-critical)");
+        }
       };
       if (layer === "L2" && !args.interrupt) {
         observeDecision("blocked", "l2_interrupt_required");
@@ -261,6 +381,12 @@ export function buildMetaApiContext(opts?: {
           "Meta dispatch blocked (L2 needs interrupt:true)",
         );
         return { taskId: "blocked_l2" };
+      }
+
+      if (await isTelegramTextDenied(cid)) {
+        observeDecision('skipped', 'telegram_text_denied');
+        logger.info({ chatId: cid }, 'Meta dispatch skipped (Telegram text denied)');
+        return { taskId: 'skipped_text_denied' };
       }
 
       // Claim this chat immediately (sync) so parallel fire-and-forget
@@ -311,11 +437,11 @@ export function buildMetaApiContext(opts?: {
       // second bubbles. L0/@ still dispatches; L1 Heart gap-fill must not.
       if (layer !== "L0") {
         try {
-          const { shouldSuppressMetaHeartDispatch } =
-            await import("./heart-refractory.js");
-          if (await shouldSuppressMetaHeartDispatch(cid)) {
+          const { shouldSuppressMetaPassiveDispatch } =
+            await import("./passive-refractory.js");
+          if (await shouldSuppressMetaPassiveDispatch(cid)) {
             unclaim();
-            observeDecision("skipped", "heart_refractory");
+            observeDecision("skipped", "passive_refractory");
             logger.info(
               { chatId: cid, layer },
               "Meta dispatch skipped (heart refractory)",
@@ -442,6 +568,7 @@ export function buildMetaApiContext(opts?: {
         cognitiveAnchorEventId:
           args.cognitiveAnchorEventId ??
           opts?.defaultCognitiveAnchorEventIds?.get(cid),
+        ingressAt: args.ingressAt ?? opts?.defaultIngressAt?.get(cid),
       };
 
       try {
@@ -520,6 +647,41 @@ export function buildMetaApiContext(opts?: {
         try { const { clearCodeActActive } = await import('../subagent/task-store.js'); await clearCodeActActive(cid, task.id); } catch { /* no dispatch */ }
         unclaim(); return { taskId: 'wait_recovery_stale' };
       }
+      // Capability 1: best-effort dispatch dedup claim. A crash replay or a
+      // second dispatcher for the same root sees the existing receipt and is
+      // refused before anything is queued; if the receipt ledger is
+      // unavailable the claim fails open so dispatch is not blocked.
+      if (cognitiveReceiptsEnabledFor(cid)) {
+        try {
+          const rootKey = buildRootCorrelationKey({
+            ...(observationAnchor ? { anchorEventId: observationAnchor } : {}),
+            chatId: cid,
+            ...(task.quoteMessageIds?.[0] !== undefined ? { messageId: task.quoteMessageIds[0] } : {}),
+            taskId: task.id,
+          });
+          const claim = claimActionDispatch({
+            ...(rootKey ? { rootKey } : {}),
+            scope: { visibility: "chat", chatId: cid },
+            actionId: `meta_dispatch:${task.id}`,
+            kind: "meta_dispatch",
+            taskId: task.id,
+            ...(task.quoteMessageIds?.[0] !== undefined ? { messageId: task.quoteMessageIds[0] } : {}),
+          });
+          if (!claim.allowed) {
+            await releaseQuoteClaim();
+            try { const { clearCodeActActive } = await import('../subagent/task-store.js'); await clearCodeActActive(cid, task.id); } catch { /* no dispatch */ }
+            unclaim();
+            observeDecision("skipped", claim.reason === "terminal" ? "dispatch_terminal" : "dispatch_already_claimed", task.quoteMessageIds ?? [], task.id);
+            logger.info({ chatId: cid, taskId: task.id, reason: claim.reason }, "Meta dispatch skipped (cognitive receipt claim refused)");
+            return { taskId: "skipped_dup" };
+          }
+          if (claim.failOpen) {
+            logger.debug({ chatId: cid, taskId: task.id }, "Meta dispatch claim failed open (receipt ledger unavailable)");
+          }
+        } catch (err) {
+          logger.debug({ err, chatId: cid, taskId: task.id }, "Meta dispatch claim failed (non-critical)");
+        }
+      }
       state.putTask(task);
       logger.info(
         {
@@ -543,6 +705,7 @@ export function buildMetaApiContext(opts?: {
             cognitiveTurnRuntime.transition(turn, turn.selectedEnvelopeId, "accepted");
             cognitiveTurnRuntime.transition(turn, turn.selectedEnvelopeId, "dispatched");
           }
+          recordDispatchReceipt(task.id, task.quoteMessageIds ?? []);
           return { taskId: task.id };
         }
         task.status = "failed";
@@ -590,6 +753,7 @@ export function buildMetaApiContext(opts?: {
         await enqueueCodeActJob(task);
         const turn = kernelTaskTurn();
         if (turn?.selectedEnvelopeId) cognitiveTurnRuntime.transition(turn, turn.selectedEnvelopeId, "dispatched");
+        recordDispatchReceipt(task.id, task.quoteMessageIds ?? []);
       } catch (err) {
         logger.warn(
           { err, taskId: task.id },
@@ -601,6 +765,7 @@ export function buildMetaApiContext(opts?: {
           enqueueSubagentTaskLocal(task);
           const turn = kernelTaskTurn();
           if (turn?.selectedEnvelopeId) cognitiveTurnRuntime.transition(turn, turn.selectedEnvelopeId, "dispatched");
+          recordDispatchReceipt(task.id, task.quoteMessageIds ?? []);
         } catch (err2) {
           const { clearCodeActActive } =
             await import("../subagent/task-store.js");
@@ -723,6 +888,10 @@ export function buildMetaApiContext(opts?: {
       slot: string;
       reason?: string;
       snippet?: string | null;
+      channelPublished?: boolean;
+      channelId?: number;
+      channelMessageId?: number;
+      channelSkipReason?: string;
     }> {
       if (opts?.isAborted?.()) throw new Error("meta_aborted");
       const sourceChatId = requireScope();
@@ -951,7 +1120,8 @@ export function buildMetaApiContext(opts?: {
     /** Record a bounded, model-authored affect episode for later expression or repair. */
     async proposeAffect(input: {
       chatId?: number | string;
-      kind: 'joy' | 'hurt' | 'relief' | 'frustration' | 'curiosity' | 'loneliness' | 'pride' | 'shame' | 'calm' | 'mixed';
+      kind: AffectEpisode['kind'];
+      secondaryKind?: AffectEpisode['kind'];
       intensity: number;
       valence: number;
       arousal: number;
@@ -979,13 +1149,16 @@ export function buildMetaApiContext(opts?: {
         id: `affect:${chatId}:${startedAt}:${randomUUID().slice(0, 12)}`,
         scope: { visibility: 'chat' as const, chatId },
         kind: input.kind,
+        ...(input.secondaryKind ? { secondaryKind: input.secondaryKind } : {}),
         intensity: clamp(input.intensity, 0, 1),
         valence: clamp(input.valence, -1, 1),
         arousal: clamp(input.arousal, 0, 1),
         startedAt,
         updatedAt: startedAt,
+        expiresAt: defaultAffectExpiresAt(input.kind, startedAt, clamp(input.intensity, 0, 1)),
         status: 'active' as const,
         triggerEventIds,
+        state,
         ...(text(input.expressionState, 240) ? { expressionState: text(input.expressionState, 240) } : {}),
       };
       const { recordAffectEpisode } = await import('../agent/nyatos-state.js');

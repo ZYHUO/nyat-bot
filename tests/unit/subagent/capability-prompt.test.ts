@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { buildCodeActSystemPrompt, buildJournalCapabilityNote, codeActMethodsForChat } from '../../../src/subagent/capability-prompt.js';
+import { assembleCodeActPromptParts, buildCodeActSystemPrompt, buildJournalCapabilityNote, codeActMethodsForChat, filterCodeActPromptParts } from '../../../src/subagent/capability-prompt.js';
 import ts from 'typescript';
 import { CODEACT_CAPABILITY_METHODS, META_CAPABILITY_METHODS } from '../../../src/sandbox/codeact/capabilities.js';
 
 const executor = readFileSync(new URL('../../../src/subagent/executor.ts', import.meta.url), 'utf8');
-const legacy = executor.match(/const EXECUTOR_SYSTEM = `([\s\S]*?)`;/)?.[1];
+const executorSystem = readFileSync(new URL('../../../src/subagent/executor-system.ts', import.meta.url), 'utf8');
+const legacy = executorSystem.match(/const EXECUTOR_SYSTEM = `([\s\S]*?)`;/)?.[1];
 const methodPattern = /\b(?:telegram|memory|stickers|web|meta|chats|members|goals|allowlist|linuxsb|pixiv|runtime|computer|browser|art|admin|bots|self)\.[A-Za-z][A-Za-z0-9]*/g;
 
 describe('isolated CodeAct runtime prompt', () => {
@@ -35,8 +36,9 @@ describe('isolated CodeAct runtime prompt', () => {
     visit(tree);
     expect(selections).toHaveLength(2);
     for (const call of selections) expect(call.arguments.map(arg => arg.getText(tree))).toEqual(['task.chatId', 'background', '!!qqAssignment']);
-    expect(selections.some(call => ts.isCallExpression(call.parent) && call.parent.expression.getText(tree) === 'buildCodeActSystemPrompt')).toBe(true);
     expect(selections.some(call => ts.isPropertyAssignment(call.parent) && call.parent.name.getText(tree) === 'methods')).toBe(true);
+    expect(executor).toContain('assembleCodeActPromptParts({');
+    expect(executor).toContain('identity: inputs.identity');
     expect(executor).toContain('selectCodeActCapabilities(host, opts.methods ?? CODEACT_CAPABILITY_METHODS)');
     const rendered = buildCodeActSystemPrompt('扮演一个爱思考的猫。\n使用 art.draw 画图。\n使用 telegram.sendText 回复。');
     expect(rendered).toContain('爱思考的猫');
@@ -97,4 +99,61 @@ it('keeps assignment workers scoped and explains previews without fabricating QQ
   expect(prompt).toContain('不说明 QQ 群里没有发言权限');
   expect(prompt).toContain('回复、等待或略过');
   for (const method of prompt.match(methodPattern) ?? []) expect(['chats.previewAssignment', 'chats.assignmentStatus']).toContain(method);
+});
+
+describe('final system capability consistency (base + dynamic + identity)', () => {
+  const identity = [
+    '## 怎么交流',
+    '使用 `telegram.sendText` 说话；贴纸用 stickers.pick + sendSticker。',
+    '创建文件、图片或报告后必须用 `telegram.sendFile` / `telegram.sendPhoto` 发送真实产物。',
+    '需要用户补充信息时，调用 `runtime.waitForUser(reason)`。',
+  ].join('\n');
+  const base = '使用 telegram.sendText 回复。\n使用 memory.search 检索。\n使用 runtime.endTask 收尾。';
+  const dynamic = '用 telegram.sendFile 发文件。\n用 memory.search 查资料。';
+
+  function render(chatId: number, background: boolean, assignment: boolean): { methods: readonly string[]; text: string } {
+    const methods = codeActMethodsForChat(chatId, background, assignment);
+    const parts = assembleCodeActPromptParts({ base, dynamic, identity, methods, chatId });
+    return { methods, text: [parts.stable, parts.identity, parts.dynamic].join('\n') };
+  }
+
+  it('background final prompt never tells the model to call sendText/sendFile/sendPhoto', () => {
+    for (const chatId of [123, 2 ** 52 + 1]) {
+      const { methods, text } = render(chatId, true, false);
+      expect(text).not.toMatch(/telegram\.(sendText|sendFile|sendPhoto|sendFinal)/);
+      expect(text).not.toContain('stickers.pick');
+      expect(text).not.toContain('runtime.waitForUser');
+      expect(text).toContain('memory.search');
+      for (const method of text.match(methodPattern) ?? []) expect(methods).toContain(method);
+    }
+  });
+
+  it('QQ assignment final prompt never mentions unavailable attachment methods', () => {
+    const { methods, text } = render(2 ** 52 + 1, false, true);
+    expect(text).not.toContain('telegram.sendFile');
+    expect(text).not.toContain('telegram.sendPhoto');
+    expect(text).not.toContain('stickers.pick');
+    expect(text).not.toContain('runtime.waitForUser');
+    expect(text).toContain('telegram.sendText');
+    expect(text).toContain('memory.search');
+    for (const method of text.match(methodPattern) ?? []) expect(methods).toContain(method);
+  });
+
+  it('normal Telegram final prompt keeps only methods present in the capability list', () => {
+    const { methods, text } = render(-100123, false, false);
+    expect(text).toContain('telegram.sendText');
+    expect(text).toContain('runtime.waitForUser');
+    expect(text).not.toContain('telegram.sendFile');
+    expect(text).not.toContain('telegram.sendPhoto');
+    for (const method of text.match(methodPattern) ?? []) expect(methods).toContain(method);
+  });
+
+  it('filterCodeActPromptParts is idempotent and checks every part, not just base/dynamic', () => {
+    const methods = ['memory.search', 'runtime.endTask'];
+    const first = filterCodeActPromptParts({ stable: base, dynamic, identity }, methods);
+    const second = filterCodeActPromptParts(first, methods);
+    expect(second).toEqual(first);
+    expect(first.stable + first.dynamic + first.identity).not.toContain('telegram.');
+    expect(first.identity).toContain('怎么交流');
+  });
 });

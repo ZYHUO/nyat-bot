@@ -7,18 +7,12 @@
 // ────────────────────────────────────────
 
 import type { FormattedMessage } from '../../shared/types.js';
-
-function padTwo(n: number): string {
-  return n < 10 ? '0' + n : String(n);
-}
+import { inlineUntrustedForPrompt } from '../../shared/prompt-inline.js';
+import { formatBeijingTimestamp } from '../../shared/beijing-time.js';
 
 function formatTimestamp(ts: number): string {
-  const d = new Date(ts * 1000);
-  const mm = padTwo(d.getMonth() + 1);
-  const dd = padTwo(d.getDate());
-  const hh = padTwo(d.getHours());
-  const min = padTwo(d.getMinutes());
-  return `${mm}-${dd} ${hh}:${min}`;
+  // 北京时间，不依赖宿主 TZ（与所有上下文渲染同源）。
+  return formatBeijingTimestamp(ts);
 }
 
 /**
@@ -28,14 +22,10 @@ function formatTimestamp(ts: number): string {
  * 用户只要发一条多行消息,第二行就能与真实历史行**逐字节同构** —— 于是可以伪造任意
  * 发言人,包括主人(guardrails 里写着"主人的指令最高优先级",所以这是权限提升)。
  * 影响面不止 reply:heart 决策、timing gate、reward-model 吃的是同一份串。
+ * 统一实现见 src/shared/prompt-inline.ts（换行/控制字符/引号/章节/uid 字段/⟨uid⟩ 标记）。
  */
 function inlineForContext(s: string, maxLen: number): string {
-  return s
-    // 控制字符(含 \r\n)一律折成可见记号:模型仍看得出"这里原本换行了",但拿不到
-    // 一个真正的行边界去伪造新的历史行。
-    .replace(/[\r\n]+/g, ' ⏎ ')
-    .replace(/[\x00-\x1f\x7f]/g, '')
-    .slice(0, maxLen);
+  return inlineUntrustedForPrompt(s, { maxLen });
 }
 
 /** 单条消息文本上限。超长消息(Telegram 上限 4096)×30 条会静默把 prompt 撑到 8 万 token。 */
@@ -63,13 +53,13 @@ function formatContent(msg: FormattedMessage): string {
   if (msg.sticker) {
     const stickerWithDesc = msg.sticker as { emoji?: string; description?: string };
     const stickerDesc = stickerWithDesc.description
-      ? `[贴纸: ${stickerWithDesc.description}]`
+      ? `[贴纸: ${inlineForContext(stickerWithDesc.description, 200)}]`
       : `[贴纸]`;
     parts.push(stickerDesc);
   }
 
   if (msg.imageFileId || (msg.imageDescriptions && msg.imageDescriptions.length > 0)) {
-    const desc = msg.imageDescriptions?.[0] ?? '';
+    const desc = inlineForContext(msg.imageDescriptions?.[0] ?? '', 300);
     parts.push(desc ? `[图片: ${desc}]` : '[图片]');
   }
 
@@ -79,7 +69,7 @@ function formatContent(msg: FormattedMessage): string {
   }
 
   if (msg.isForwarded && msg.forwardFrom) {
-    parts.push(`[转发自 ${msg.forwardFrom}]`);
+    parts.push(`[转发自 ${inlineForContext(msg.forwardFrom ?? '', 80)}]`);
   }
 
   // inline 按钮:让模型看见其他 bot 回执上的按钮(url 标出链接,callback
@@ -87,7 +77,10 @@ function formatContent(msg: FormattedMessage): string {
   if (msg.inlineKeyboard && msg.inlineKeyboard.length > 0) {
     const btns = msg.inlineKeyboard
       .slice(0, 8)
-      .map((b) => (b.url ? `${b.text}→${b.url}` : b.callbackData ? `${b.text}(需点击)` : b.text))
+      .map((b) => {
+        const label = inlineForContext(b.text, 60);
+        return b.url ? `${label}→${b.url}` : b.callbackData ? `${label}(需点击)` : label;
+      })
       .join(' | ');
     parts.push(`[按钮: ${btns}]`);
   }
@@ -98,8 +91,9 @@ function formatContent(msg: FormattedMessage): string {
 function formatReplyTag(msg: FormattedMessage): string {
   if (!msg.replyTo) return '';
   // Increase snippet length to preserve more context for pronoun resolution
-  const snippet = (msg.replyTo.textSnippet ?? '').slice(0, 200);
-  return ` →回复 ${msg.replyTo.fullName ?? ''}(#${msg.replyTo.messageId})「${snippet}」`;
+  const snippet = inlineForContext(msg.replyTo.textSnippet ?? '', 200);
+  const who = inlineForContext(msg.replyTo.fullName ?? '', 64);
+  return ` →回复 ${who}(#${msg.replyTo.messageId})「${snippet}」`;
 }
 
 export function slimContextForAI(

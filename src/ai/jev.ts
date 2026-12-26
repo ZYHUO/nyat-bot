@@ -32,7 +32,9 @@
 
 import { env } from '../env.js';
 import { logger } from '../shared/logger.js';
+import { logTextMeta } from '../shared/log-text.js';
 import { incrCounter } from '../metrics/registry.js';
+import { emitLlmError, emitLlmResult } from './events.js';
 
 export type JevKind = 'noul' | 'choice' | 'score';
 
@@ -157,7 +159,7 @@ export async function callJev(req: JevRequest): Promise<Record<string, JevAnswer
     if (!res.ok) {
       const body = (await res.text().catch(() => '')).slice(0, 200);
       noteFailure();
-      logger.warn({ status: res.status, body, latencyMs }, 'jev: http error → 调用方降级');
+      logger.warn({ status: res.status, ...logTextMeta(body, 200), latencyMs }, 'jev: http error → 调用方降级');
       incrCounter('jev_calls_total', { outcome: 'http_error' });
       return null;
     }
@@ -197,6 +199,10 @@ export async function callJev(req: JevRequest): Promise<Record<string, JevAnswer
     incrCounter('jev_calls_total', { outcome: 'ok' });
     if (inTok) incrCounter('jev_input_tokens_total', {}, inTok);
     if (outTok) incrCounter('jev_output_tokens_total', {}, outTok);
+    emitLlmResult('jev', {
+      content: '', tokenUsage: { prompt: inTok, completion: outTok, total: inTok + outTok, inputKnown: true },
+      model: e.JEV_MODEL, label: 'jev', latencyMs, transportPath: 'openai_json', providerRequests: 1,
+    }, req.chatId);
     return parsed;
   } catch (err) {
     const latencyMs = Math.round(performance.now() - started);
@@ -204,6 +210,7 @@ export async function callJev(req: JevRequest): Promise<Record<string, JevAnswer
     const msg = err instanceof Error ? err.message.slice(0, 160) : String(err);
     logger.warn({ err: msg, latencyMs }, 'jev: 请求失败(超时/网络) → 调用方降级');
     incrCounter('jev_calls_total', { outcome: 'exception' });
+    emitLlmError('jev', 'jev', e.JEV_MODEL, req.chatId, err);
     return null;
   } finally {
     clearTimeout(timer);

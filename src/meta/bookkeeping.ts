@@ -1,4 +1,4 @@
-// Side effects Meta path must keep when skipping processPipeline bookkeeping.
+// Side effects the Meta ingress must keep alongside context and memory bookkeeping.
 import type { FormattedMessage } from '../shared/types.js';
 import type { UpdateLike } from '../shared/types.js';
 import { logger } from '../shared/logger.js';
@@ -97,9 +97,8 @@ export function runMetaBookkeepingHooks(chatId: number, formatted: FormattedMess
     })());
   }
 
-  // Reply-outcome observation. The legacy pipeline does this in
-  // pipeline/stages/bookkeeping.ts; Meta skips that stage entirely, so without
-  // this hook the outcomes of every conversation reply sent on the main path
+  // Reply-outcome observation. The retired legacy pipeline did this in its
+  // bookkeeping stage; without this hook the outcomes of every conversation reply sent on the main path
   // would never resolve — the self-history facts shown to the model would stay
   // "unknown" forever, and mood/relationship effects would never apply.
   if (env().OUTCOME_TRACKING_ENABLED && formatted.uid > 0 && !formatted.isBot) {

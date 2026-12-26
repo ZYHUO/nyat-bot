@@ -59,6 +59,7 @@ describe('src/ 不得有 CJK 范围的 unicode 转义字面量', () => {
       const s = fs.readFileSync(f, 'utf8');
       total += (s.match(/\\u[0-9a-fA-F]{4}/g) ?? []).length;
     }
-    expect(total, '非 CJK 转义总数变了——确认是有意的正则改动').toBe(3);
+    // 15 existing non-CJK escapes plus four control-range endpoints in sanitizePromptGuidance.
+    expect(total, '非 CJK 转义总数变了——确认是有意的正则改动').toBe(19);
   });
 });

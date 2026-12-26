@@ -34,7 +34,7 @@ vi.mock('../../../src/db/redis.js', () => ({ getRedis: vi.fn(() => ({})) }));
 vi.mock('../../../src/env.js', () => ({ env: () => ({ HEDGE_DELAY_MS: 0 }) }));
 vi.mock('../../../src/shared/logger.js', () => ({ logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() } }));
 vi.mock('../../../src/ai/events.js', () => ({ emitLlmResult: vi.fn(), emitLlmError: vi.fn() }));
-vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn() }));
+vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn(), observeHistogram: vi.fn() }));
 
 import { callWithFallback } from '../../../src/ai/fallback.js';
 
@@ -52,7 +52,7 @@ beforeEach(() => {
 /** 真的造一个 AIError——fallback 判的是 instanceof，伪造 name 没用。 */
 async function failWith(message: string, code = 'AI_ERROR'): Promise<void> {
   const { AIError } = await import('../../../src/shared/errors.js');
-  callModelMock.mockRejectedValue(new AIError(message, 'primary', 'primary-model', code));
+  callModelMock.mockImplementation(() => Promise.reject(new AIError(message, 'primary', 'primary-model', code)));
 }
 
 describe('冷却分级（行为）', () => {

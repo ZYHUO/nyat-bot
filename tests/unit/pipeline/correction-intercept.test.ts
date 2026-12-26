@@ -16,7 +16,7 @@ vi.mock('../../../src/knowledge/sticker/store.js', () => ({ lookupSentSticker: v
 vi.mock('../../../src/tracking/mood.js', () => ({ applyMoodEvent: vi.fn() }));
 vi.mock('../../../src/pipeline/games/manager.js', () => ({ startGame: vi.fn(), stopGame: vi.fn() }));
 vi.mock('../../../src/pipeline/games/guess-number.js', () => ({ createGuessNumberGame: vi.fn() }));
-vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn() }));
+vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn(), observeHistogram: vi.fn() }));
 vi.mock('../../../src/platform/owner-context.js', () => ({ isConversationOwner: vi.fn(() => false) }));
 vi.mock('../../../src/platform/identity-store.js', () => ({ isPlatformInternalId: (id: number) => id < -900_000 }));
 vi.mock('../../../src/platform/onebot-assignment-store.js', () => ({ stopOneBotAssignmentsForChat: f.stop }));

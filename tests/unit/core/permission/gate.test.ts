@@ -67,17 +67,17 @@ describe('permission gate', () => {
     });
     // 有 intent 但无确认 → 仍拒绝
     expect((await approve('irreversible', r.id!)).ok).toBe(false);
-    gateConfirm(r.id!, { userId: 6251541967 });
+    gateConfirm(r.id!, { userId: 1000000001 });
     expect((await approve('irreversible', r.id!)).ok).toBe(true);
     // consumed，一次性：第二次再用同一个 intent → 拒绝
-    gateConfirm(r.id!, { userId: 6251541967 });
+    gateConfirm(r.id!, { userId: 1000000001 });
     expect((await approve('irreversible', r.id!)).ok).toBe(false);
   });
 
   it('总闸关闭后既存 intent 与用户确认也不能放行写操作', async () => {
     const r = writeEntry({ kind: 'authorized_intent', author: 'gate', content: '{}', chatId: -100 });
     expect(r.ok).toBe(true);
-    gateConfirm(r.id!, { userId: 6251541967 });
+    gateConfirm(r.id!, { userId: 1000000001 });
     envMock.CORE_BLACKBOARD_ENABLED = false;
     expect((await approve('reversible_write', r.id!)).ok).toBe(false);
     expect((await approve('irreversible', r.id!)).ok).toBe(false);

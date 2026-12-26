@@ -13,7 +13,7 @@ vi.mock('../../../src/tracking/mood.js', () => ({ applyMoodEvent: vi.fn() }));
 vi.mock('../../../src/pipeline/games/manager.js', () => ({ startGame: vi.fn(), stopGame: vi.fn() }));
 vi.mock('../../../src/pipeline/games/guess-number.js', () => ({ createGuessNumberGame: vi.fn() }));
 vi.mock('../../../src/db/redis.js', () => ({ getRedis: vi.fn() }));
-vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn() }));
+vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn(), observeHistogram: vi.fn() }));
 import { dispatchCommand } from '../../../src/pipeline/stages/intercepts.js';
 
 beforeEach(() => { vi.clearAllMocks(); mocks.goal.mockReturnValue('goal-1'); mocks.owner.mockReturnValue(false); });

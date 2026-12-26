@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+vi.mock('../../../src/env.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../../src/env.js')>();
+  return { ...actual, env: () => ({ ...actual.env(), ONEBOT_MEDIA_ENABLED: false }) };
+});
 import { parseEnv } from '../../../src/env.js';
 import { validateOneBotConfig } from '../../../src/platform/onebot-runtime.js';
 import { codeActMethodsForChat, buildCodeActSystemPrompt } from '../../../src/subagent/capability-prompt.js';

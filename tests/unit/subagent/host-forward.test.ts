@@ -2,9 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // host telegram.forward：白名单群对群转发的隐私闸测试。
 
-const MASTER = 6251541967;
-const GROUP_A = -1002450361141;
-const GROUP_B = -1003184176508;
+const MASTER = 1000000001;
+const GROUP_A = -1001000000011;
+const GROUP_B = -1001000000002;
 
 const forwardMock = vi.fn(async () => 5555);
 const redisIncr = vi.fn(async () => 1);

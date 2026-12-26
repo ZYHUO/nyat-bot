@@ -4,8 +4,8 @@ import { logger } from '../shared/logger.js';
 import { isOneBotOwner } from '../platform/owner-context.js';
 import { isPlatformInternalId } from '../platform/identity-store.js';
 import { resolveConversationScope } from '../shared/privacy-scope.js';
-import { getPluginManager } from '../plugins/index.js';
-import type { PluginManager } from '../plugins/manager.js';
+import { getModManager } from '../plugins/index.js';
+import type { ModManager } from '../plugins/mods-manager.js';
 import { publishPluginRevision } from '../plugins/revision.js';
 
 export type PluginCommand =
@@ -14,10 +14,11 @@ export type PluginCommand =
   | { action: 'updates' }
   | { action: 'details'; id: string }
   | { action: 'install' | 'update' | 'uninstall' | 'enable' | 'disable'; id: string }
+  | { action: 'import'; source: string }
   | { action: 'help' };
 
 export interface PluginCommandDeps {
-  manager: Pick<PluginManager, 'searchMarket' | 'getMarketEntry' | 'listUpdates' | 'install' | 'update' | 'uninstall' | 'setEnabled' | 'listInstalled'>;
+  manager: Pick<ModManager, 'searchMarket' | 'getMarketEntry' | 'listUpdates' | 'install' | 'update' | 'uninstall' | 'setEnabled' | 'listInstalled' | 'importFile'>;
   reload: () => Promise<void>;
   send: (chatId: number, text: string, replyTo: number) => Promise<unknown>;
   isAdmin: (update: Update) => boolean;
@@ -27,7 +28,7 @@ export interface PluginCommandDeps {
 const ACTION_BY_WORD: Record<string, 'install' | 'update' | 'uninstall' | 'enable' | 'disable'> = {
   安装: 'install', 更新: 'update', 升级: 'update', 卸载: 'uninstall', 启用: 'enable', 禁用: 'disable',
 };
-const HELP = '可以直接说“有什么插件”“搜索插件 天气”“查看插件详情 编号”“安装插件 编号”“检查插件更新”“更新插件 编号”“查看已安装插件”“卸载插件 编号”“启用/禁用插件 编号”。只有主人或管理员能操作。';
+const HELP = '可以直接说“有什么 mod”“搜索 mod 天气”“查看 mod 详情 编号”“安装 mod 编号”“检查 mod 更新”“更新 mod 编号”“查看已安装 mod”“卸载 mod 编号”“启用/禁用 mod 编号”“导入 mod /路径/到/mod.json”。旧“插件”说法仍兼容。只有主人或管理员能操作。';
 const DENIAL_REPLY_COOLDOWN_MS = 30_000;
 const denialReplies = new Map<string, number>();
 
@@ -35,24 +36,27 @@ export function parsePluginCommand(raw: string): PluginCommand | null {
   const text = raw.trim().replace(/[。！？!?；;，,]+$/u, '').trim();
   if (!text || text.startsWith('/')) return null;
   const prefix = '(?:(?:请|麻烦)\\s*)?(?:帮我\\s*|给我\\s*)?';
-  if (new RegExp(`^${prefix}(?:看看\\s*|查一下\\s*|查询\\s*|查看\\s*|查\\s*)?(?:有什么|有哪些|什么|哪些)\\s*插件$`, 'u').test(text)
-    || new RegExp(`^${prefix}插件列表$`, 'u').test(text)) return { action: 'market', query: '' };
-  let match = new RegExp(`^${prefix}(?:查看|浏览|打开)\\s*插件\\s*市场(?:\\s+([\\s\\S]+))?$`, 'u').exec(text);
+  const kind = '(?:插件|mods?|模组)';
+  if (new RegExp(`^${prefix}(?:看看\\s*|查一下\\s*|查询\\s*|查看\\s*|查\\s*)?(?:有什么|有哪些|什么|哪些)\\s*${kind}$`, 'iu').test(text)
+    || new RegExp(`^${prefix}${kind}\\s*列表$`, 'iu').test(text)) return { action: 'market', query: '' };
+  let match = new RegExp(`^${prefix}(?:查看|浏览|打开)\\s*${kind}\\s*市场(?:\\s+([\\s\\S]+))?$`, 'iu').exec(text);
   if (match) return { action: 'market', query: (match[1] ?? '').trim() };
-  match = new RegExp(`^${prefix}(?:搜索|找)\\s*插件\\s*([\\s\\S]+)$`, 'u').exec(text);
+  match = new RegExp(`^${prefix}(?:搜索|找)\\s*${kind}\\s*([\\s\\S]+)$`, 'iu').exec(text);
   if (match) return { action: 'market', query: match[1]!.trim() };
-  match = new RegExp(`^${prefix}(?:查看|列出)\\s*(?:已安装(?:的)?\\s*)?插件$`, 'u').exec(text);
+  match = new RegExp(`^${prefix}(?:查看|列出)\\s*(?:已安装(?:的)?\\s*)?${kind}$`, 'iu').exec(text);
   if (match) return { action: 'installed' };
-  if (new RegExp(`^${prefix}(?:检查|查看|查询)?\\s*插件\\s*(?:更新|升级)$`, 'u').test(text)) return { action: 'updates' };
-  match = new RegExp(`^${prefix}(?:查看|看看)\\s*插件\\s*详情\\s*(?:编号\\s*)?([a-z0-9][a-z0-9-]*)$`, 'u').exec(text);
+  if (new RegExp(`^${prefix}(?:检查|查看|查询)?\\s*${kind}\\s*(?:更新|升级)$`, 'iu').test(text)) return { action: 'updates' };
+  match = new RegExp(`^${prefix}(?:查看|看看)\\s*${kind}\\s*详情\\s*(?:编号\\s*)?([a-z0-9][a-z0-9-]*)$`, 'iu').exec(text);
   if (match) return { action: 'details', id: match[1]! };
-  match = new RegExp(`^${prefix}(安装|更新|升级|卸载|启用|禁用)\\s*插件\\s*(?:编号\\s*)?([a-z0-9][a-z0-9-]*)$`, 'u').exec(text);
+  match = new RegExp(`^${prefix}(安装|更新|升级|卸载|启用|禁用)\\s*${kind}\\s*(?:编号\\s*)?([a-z0-9][a-z0-9-]*)$`, 'iu').exec(text);
   if (match) return { action: ACTION_BY_WORD[match[1]!]!, id: match[2]! };
-  match = new RegExp(`^${prefix}把\\s*([a-z0-9][a-z0-9-]*)\\s*插件\\s*(安装|更新|升级|卸载|启用|禁用)(?:上)?$`, 'u').exec(text);
+  match = new RegExp(`^${prefix}把\\s*([a-z0-9][a-z0-9-]*)\\s*${kind}\\s*(安装|更新|升级|卸载|启用|禁用)(?:上)?$`, 'iu').exec(text);
   if (match) return { action: ACTION_BY_WORD[match[2]!]!, id: match[1]! };
-  match = new RegExp(`^${prefix}(安装|更新|升级|卸载|启用|禁用)\\s*([a-z0-9][a-z0-9-]*)\\s*插件$`, 'u').exec(text);
+  match = new RegExp(`^${prefix}(安装|更新|升级|卸载|启用|禁用)\\s*([a-z0-9][a-z0-9-]*)\\s*${kind}$`, 'iu').exec(text);
   if (match) return { action: ACTION_BY_WORD[match[1]!]!, id: match[2]! };
-  if (new RegExp(`^${prefix}(?:插件|插件系统)(?:帮助|怎么用|说明)$`, 'u').test(text)) return { action: 'help' };
+  match = new RegExp(`^${prefix}(?:导入|安装本地)\\s*${kind}\\s+(.+)$`, 'iu').exec(text);
+  if (match) return { action: 'import', source: match[1]!.trim() };
+  if (new RegExp(`^${prefix}(?:${kind}|mods?系统)(?:帮助|怎么用|说明)$`, 'iu').test(text)) return { action: 'help' };
   return null;
 }
 
@@ -83,7 +87,7 @@ export function defaultIsAdmin(update: Update): boolean {
 
 function defaultDeps(): PluginCommandDeps {
   return {
-    manager: getPluginManager(),
+    manager: getModManager(),
     reload: async () => {
       await publishPluginRevision();
       await import('../pipeline/tools/registry.js').then(module => module.reloadSkills());
@@ -122,9 +126,9 @@ function renderBoundedList(header: string, rows: string[], empty: string, hint: 
 
 function renderMarket(entries: Awaited<ReturnType<PluginCommandDeps['manager']['searchMarket']>>): string {
   return renderBoundedList(
-    '插件市场（回复“安装插件 编号”即可安装）：',
+    'Mod 市场（回复“安装 mod 编号”即可安装）：',
     entries.map(entry => `${safeListText(entry.id)} v${safeListText(entry.version)}｜${safeMetadataText(entry.name)}｜${safeMetadataText(entry.description)}`),
-    '插件市场里没有匹配的插件喵~',
+    'Mod 市场里没有匹配的模组喵~',
     '，请用关键词缩小范围。',
   );
 }
@@ -132,58 +136,58 @@ function renderMarket(entries: Awaited<ReturnType<PluginCommandDeps['manager']['
 function renderDetails(entry: Awaited<ReturnType<PluginCommandDeps['manager']['getMarketEntry']>>): string {
   const kinds = entry.kinds.map(kind => kind === 'skill' ? 'Skill' : 'MCP').join(' + ');
   return [
-    '插件详情：',
+    'Mod 详情：',
     `编号：${safeListText(entry.id)}`,
     `名称：${safeMetadataText(entry.name)}`,
     `版本：${safeListText(entry.version)}`,
     `作者：${safeMetadataText(entry.author ?? '未注明')}`,
     `类型：${safeListText(kinds)}`,
     `简介：${safeMetadataText(entry.description)}`,
-    `回复“安装插件 ${entry.id}”即可安装。`,
+    `回复“安装 mod ${entry.id}”即可安装。`,
   ].join('\n');
 }
 
 async function renderInstalled(manager: PluginCommandDeps['manager']): Promise<string> {
   const installed = await manager.listInstalled();
   return renderBoundedList(
-    '已安装插件：',
+    '已安装 Mod：',
     installed.map(({ manifest, state }) => `${safeListText(manifest.id)} v${safeListText(manifest.version)}｜${state.enabled ? '已启用' : '已禁用'}｜${safeMetadataText(manifest.name)}`),
-    '还没有安装插件喵~',
+    '还没有安装 Mod 喵~',
     '。',
   );
 }
 
 function renderUpdates(updates: Awaited<ReturnType<PluginCommandDeps['manager']['listUpdates']>>): string {
   return renderBoundedList(
-    '可更新插件：',
+    '可更新 Mod：',
     updates.map(update => `${safeListText(update.id)}｜${safeListText(update.installedVersion)} → ${safeListText(update.marketVersion)}`),
-    '所有插件都已是最新版本喵~',
+    '所有 Mod 都已是最新版本喵~',
     '。',
   );
 }
 
 function updateFailureText(error: unknown): string {
   const message = error instanceof Error ? error.message : '';
-  if (message.includes('plugin_not_installed')) return '这个插件还没有安装，未更新。';
-  if (message.includes('plugin_update_unavailable')) return '插件市场没有更新版本，已保留当前版本。';
-  if (message.includes('plugin_not_in_market')) return '插件市场里没有这个编号，已保留当前版本。';
-  if (message.includes('plugin_package_hash_mismatch') || message.includes('plugin_package_invalid')
-    || message.includes('plugin_package_too_large') || message.includes('plugin_skill_name_reserved')) {
-    return '插件更新校验失败，已保留当前版本。';
+  if (message.includes('not_installed')) return '这个 Mod 还没有安装，未更新。';
+  if (message.includes('update_unavailable')) return 'Mod 市场没有更新版本，已保留当前版本。';
+  if (message.includes('not_in_market')) return 'Mod 市场里没有这个编号，已保留当前版本。';
+  if (message.includes('hash_mismatch') || message.includes('package_invalid') || message.includes('mod_manifest_invalid')
+    || message.includes('package_too_large') || message.includes('skill_name_reserved')) {
+    return 'Mod 更新校验失败，已保留当前版本。';
   }
-  if (message.includes('plugin_market') || message.includes('plugin_package_https')) return '插件市场暂不可用，已保留当前版本。';
-  return '插件更新失败，已保留当前版本；状态未确认。';
+  if (message.includes('market') || message.includes('package_https')) return 'Mod 市场暂不可用，已保留当前版本。';
+  return 'Mod 更新失败，已保留当前版本；状态未确认。';
 }
 
 function failureText(error: unknown, action: PluginCommand['action']): string {
   if (action === 'update') return updateFailureText(error);
   const message = error instanceof Error ? error.message : '';
-  if (message.includes('plugin_not_in_market')) return '插件市场里没有这个编号，未安装。';
-  if (message.includes('plugin_package_hash_mismatch') || message.includes('plugin_package_invalid')) return '插件包校验失败，未安装。';
-  if (message.includes('plugin_package_too_large')) return '插件包过大，未安装。';
-  if (message.includes('plugin_skill_name_reserved')) return '插件与现有工具重名，未安装。';
-  if (message.includes('plugin_market') || message.includes('plugin_package_https')) return '插件市场暂不可用或配置不正确，请稍后再试。';
-  return '插件操作失败，状态未确认；没有自动重试。';
+  if (message.includes('not_in_market')) return 'Mod 市场里没有这个编号，未安装。';
+  if (message.includes('hash_mismatch') || message.includes('package_invalid') || message.includes('mod_manifest_invalid')) return 'Mod 包校验失败，未安装。';
+  if (message.includes('package_too_large')) return 'Mod 包过大，未安装。';
+  if (message.includes('skill_name_reserved')) return 'Mod 与现有工具重名，未安装。';
+  if (message.includes('market') || message.includes('package_https')) return 'Mod 市场暂不可用或配置不正确，请稍后再试。';
+  return 'Mod 操作失败，状态未确认；没有自动重试。';
 }
 
 async function reply(deps: PluginCommandDeps, chatId: number, text: string, messageId: number): Promise<void> {
@@ -200,7 +204,7 @@ async function reloadTools(deps: PluginCommandDeps, chatId: number, messageId: n
 }
 
 export async function tryHandlePluginCommand(update: Update, provided?: PluginCommandDeps): Promise<boolean> {
-  if (!env().PLUGIN_SYSTEM_ENABLED) return false;
+  if (!env().MODS_SYSTEM_ENABLED && !env().PLUGIN_SYSTEM_ENABLED) return false;
   const message = update.message;
   const text = message?.text ?? '';
   const command = parsePluginCommand(text);
@@ -226,15 +230,18 @@ export async function tryHandlePluginCommand(update: Update, provided?: PluginCo
     if (command.action === 'help') {
       await reply(deps, authenticated.chat.id, HELP, authenticated.message_id);
     } else if (command.action === 'market') {
-      if (!env().PLUGIN_MARKET_INDEX_URL) await reply(deps, authenticated.chat.id, '插件市场还没配置索引地址。', authenticated.message_id);
-      else await reply(deps, authenticated.chat.id, renderMarket(await deps.manager.searchMarket(command.query)), authenticated.message_id);
+      await reply(deps, authenticated.chat.id, renderMarket(await deps.manager.searchMarket(command.query)), authenticated.message_id);
     } else if (command.action === 'installed') {
       await reply(deps, authenticated.chat.id, await renderInstalled(deps.manager), authenticated.message_id);
     } else if (command.action === 'updates') {
-      if (!env().PLUGIN_MARKET_INDEX_URL) await reply(deps, authenticated.chat.id, '插件市场还没配置索引地址。', authenticated.message_id);
-      else await reply(deps, authenticated.chat.id, renderUpdates(await deps.manager.listUpdates()), authenticated.message_id);
+      await reply(deps, authenticated.chat.id, renderUpdates(await deps.manager.listUpdates()), authenticated.message_id);
     } else if (command.action === 'details') {
       await reply(deps, authenticated.chat.id, renderDetails(await deps.manager.getMarketEntry(command.id)), authenticated.message_id);
+    } else if (command.action === 'import') {
+      const record = await deps.manager.importFile(command.source);
+      if (await reloadTools(deps, authenticated.chat.id, authenticated.message_id)) {
+        await reply(deps, authenticated.chat.id, `已导入 ${record.id} v${record.version}，工具已热重载。`, authenticated.message_id);
+      }
     } else if (command.action === 'install' || command.action === 'update') {
       const record = command.action === 'install'
         ? await deps.manager.install(command.id)
@@ -266,3 +273,5 @@ export async function tryHandlePluginCommand(update: Update, provided?: PluginCo
   }
   return true;
 }
+
+export const tryHandleModCommand = tryHandlePluginCommand;

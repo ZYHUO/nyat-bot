@@ -5,7 +5,7 @@
 // 这个文件不持有内存状态（一切在 Redis 里），它只是把 state-store 的原语
 // 包装成场景化 API，并实现 wait-resume 逻辑（阶段 4）。
 //
-//   pipeline 调用：transitionToWait / transitionToStop / transitionToRunning
+//   pipeline 调用：transitionToWait / transitionToRunning
 //   producer/handler 调用：getChatState（决定是否 bypass）
 //   gate 调用：isInGateCooldown
 //   worker 调用：handleWaitResume（delayed job 回调）
@@ -17,7 +17,6 @@ import { logger } from '../../shared/logger.js';
 import {
   getChatState as storeGetChatState,
   enterRunning,
-  enterStop,
   beginScheduledWait,
   attachWaitJob,
   cancelWaitGeneration,
@@ -29,9 +28,6 @@ import {
   type RuntimeState,
 } from './state-store.js';
 import { enqueueWaitResume } from '../../queue/producer.js';
-import { scheduleTurn } from '../../queue/turn-scheduler.js';
-import { appendPending, takeWaitAnchor } from '../turn/buffer.js';
-import { isTurnActorChat } from '../turn/flags.js';
 import { incrCounter } from '../../metrics/registry.js';
 
 export type { ChatTimingState, RuntimeState };
@@ -126,12 +122,6 @@ export async function transitionToRunning(chatId: number): Promise<void> {
   await enterRunning(chatId);
 }
 
-export async function transitionToStop(chatId: number, triggerUid?: number, ttlSec?: number): Promise<void> {
-  if (!env().TIMING_GATE_ENABLED) return;
-  await enterStop(chatId, triggerUid, ttlSec);
-  logger.info({ chatId, triggerUid, ttlSec }, 'Chat transitioned to STOP (gate=no_action)');
-}
-
 /** Install one wait identity before enqueueing; retries reuse its exact deadline. */
 export async function transitionToWait(
   chatId: number,
@@ -215,28 +205,9 @@ export async function handleWaitResume(args: {
     return;
   }
   try {
-    if (env().META_SUBAGENT_ENABLED) {
-      const { resumeMetaWaitAttention } = await import('../../meta/timing-adapter.js');
-      if (await resumeMetaWaitAttention(chatId, { ...waitResume, waitGeneration: generation })) {
-        logger.info({ chatId, waitGeneration: generation }, 'wait-resume handled by Meta');
-        return;
-      }
-    }
-    if (env().TURN_WAIT_RESUME_ENABLED && isTurnActorChat(chatId)) {
-      const anchor = await takeWaitAnchor(chatId, generation);
-      if (!anchor) return;
-      // Cancellation/new input can race the anchor read. The actor and final
-      // sender also fence this token before using the replayed input.
-      const state = await storeGetChatState(chatId);
-      if (state.state !== 'RUNNING' || state.waitGeneration !== generation) return;
-      await appendPending({
-        ...anchor, waitGeneration: generation,
-        obligationId: waitResume.obligationId ?? anchor.obligationId,
-        waitSec: waitResume.waitSec, waitStartedAt: waitResume.scheduledAt,
-      });
-      await scheduleTurn(chatId, { trigger: 'wait_timeout', delayMsOverride: 0,
-        anchorMessageId: waitResume.anchorMessageId, obligationId: waitResume.obligationId });
-      logger.info({ chatId, waitGeneration: generation }, 'wait-resume scheduled a fresh decision');
+    const { resumeMetaWaitAttention } = await import('../../meta/timing-adapter.js');
+    if (await resumeMetaWaitAttention(chatId, { ...waitResume, waitGeneration: generation })) {
+      logger.info({ chatId, waitGeneration: generation }, 'wait-resume handled by Meta');
     }
   } catch (err) {
     // Claim is at-most-once. After downstream work starts its outcome may be

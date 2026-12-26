@@ -5,7 +5,8 @@ After=network-online.target
 [Service]
 Type=oneshot
 User=root
-ExecStart=/usr/bin/python3 /opt/nyatbot-release-control/release-controller.py --config /etc/nyatbot-release-control/config.json consume-request
+ExecStartPre=/opt/nyatbot-python/bin/python3.12 /opt/nyatbot-release-control/check-python-runtime.py
+ExecStart=/opt/nyatbot-python/bin/python3.12 /opt/nyatbot-release-control/release-controller.py --config /etc/nyatbot-release-control/config.json consume-request
 TimeoutStartSec=30min
 UMask=0077
 NoNewPrivileges=true

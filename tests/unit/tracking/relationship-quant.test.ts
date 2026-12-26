@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { beijingDateKey } from '../../../src/shared/beijing-time.js';
 
 let testDb: Database.Database;
 
@@ -75,7 +76,7 @@ function seedActivity(chatId: number, uid: number, count: number, days: number):
   // 每天 1 行, 共 days 天, 总量 count 尽量均分 (余数堆到今天)。
   const per = Math.floor(count / days);
   for (let i = 0; i < days; i++) {
-    const date = new Date(Date.now() - i * 86400_000).toISOString().slice(0, 10);
+    const date = beijingDateKey(Date.now() - i * 86400_000);
     const c = i === 0 ? count - per * (days - 1) : per;
     testDb
       .prepare('INSERT INTO relationship_activity_daily (chat_id, uid, date, msg_count) VALUES (?, ?, ?, ?)')
@@ -511,7 +512,7 @@ describe('recomputeChatRelationships', () => {
   it('prunes activity rows outside the retention window', () => {
     const chatId = -100;
     seedActivity(chatId, 1, 5, 5);
-    const oldDate = new Date(Date.now() - 40 * 86400_000).toISOString().slice(0, 10);
+    const oldDate = beijingDateKey(Date.now() - 40 * 86400_000);
     testDb
       .prepare('INSERT INTO relationship_activity_daily (chat_id, uid, date, msg_count) VALUES (?, ?, ?, 3)')
       .run(chatId, 1, oldDate);

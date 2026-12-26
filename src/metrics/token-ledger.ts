@@ -18,7 +18,7 @@ const _pending = new Map<string, number>();
 let _timer: NodeJS.Timeout | undefined;
 let _inited = false;
 
-/** UTC 'YYYY-MM-DD'(与日志时间轴一致)。 */
+/** UTC 'YYYY-MM-DD'(与日志时间轴一致；报表显式标注 timezone: 'UTC')。 */
 function utcDate(): string {
   return new Date().toISOString().slice(0, 10);
 }
@@ -59,7 +59,9 @@ export function initTokenLedger(): void {
   if (_inited) return;
   _inited = true;
   llmEvents.on('result', (e: LlmResultEvent) => {
-    if (e.outcome === 'error') return;
+    const hasUsage = e.inputKnown === true || e.promptTokens > 0 || e.completionTokens > 0
+      || e.cachedTokens !== undefined || e.cacheWriteTokens !== undefined;
+    if (e.outcome === 'error' && !hasUsage) return;
     const date = utcDate();
     const dimensions = cacheDimensions(e);
     bump(date, dimensions.label, dimensions.usage, 'prompt', e.promptTokens);
@@ -187,6 +189,8 @@ function finishRow(row: TokenReportRow, trackedPrompt = row.prompt, trackedCompl
  */
 export function getTokenReport(date?: string): {
   date: string;
+  /** 日期口径固定为 UTC，不随部署时区变化；与 llm_token_daily 的 date 列一致。 */
+  timezone: 'UTC';
   byLabel: TokenReportRow[];
   byRoute: TokenRouteReportRow[];
   total: TokenReportRow;
@@ -246,6 +250,7 @@ export function getTokenReport(date?: string): {
   }
   return {
     date: d,
+    timezone: 'UTC',
     byLabel: [...byLabel.values()].sort((a, b) => b.total - a.total),
     byRoute: [...byRoute.values()].sort((a, b) => b.total - a.total),
     total,

@@ -21,7 +21,7 @@ vi.mock('../../../src/ai/jev.js', () => ({ callJevChoice: (...a: unknown[]) => c
 import { routeLearnedCommand } from '../../../src/pipeline/command-router.js';
 
 const READY = [
-  { bot_username: 'uzumaru_geoip_bot', command_name: '/geo', usage_syntax: '/geo <IP>', use_scenario: '查IP归属', status: 'ready', needs_admin: 0, needs_reply: 0 },
+  { bot_username: 'example_geoip_bot', command_name: '/geo', usage_syntax: '/geo <IP>', use_scenario: '查IP归属', status: 'ready', needs_admin: 0, needs_reply: 0 },
   { bot_username: 'Music163bot', command_name: '/music', usage_syntax: '/music <歌名>', use_scenario: '点歌', status: 'ready', needs_admin: 0, needs_reply: 0 },
   { bot_username: 'adminbot', command_name: '/ban', usage_syntax: '/ban', use_scenario: '封人', status: 'ready', needs_admin: 1, needs_reply: 0 },
 ];
@@ -43,10 +43,10 @@ beforeEach(() => {
 
 describe('routeLearnedCommand', () => {
   it('意图匹配 ready 命令 → 代发 → 返回 true(短路)', async () => {
-    setClassify({ bot: 'uzumaru_geoip_bot', command: '/geo', args: '1.1.1.1' });
+    setClassify({ bot: 'example_geoip_bot', command: '/geo', args: '1.1.1.1' });
     const ok = await routeLearnedCommand(-100, fmt('啾咪 查下 1.1.1.1 是哪的'));
     expect(ok).toBe(true);
-    expect(tryDelegateCommand).toHaveBeenCalledWith(-100, 'uzumaru_geoip_bot', '/geo', '1.1.1.1');
+    expect(tryDelegateCommand).toHaveBeenCalledWith(-100, 'example_geoip_bot', '/geo', '1.1.1.1');
   });
 
   it('flag 关 → 不动', async () => {
@@ -98,12 +98,12 @@ describe('routeLearnedCommand', () => {
 });
 
 describe('routeLearnedCommand — Jev 结构化快路径', () => {
-  // needs_admin/needs_reply 过滤后,ready = [uzumaru_geoip_bot /geo = c0, Music163bot /music = c1],兜底 __none__。
+  // needs_admin/needs_reply 过滤后,ready = [example_geoip_bot /geo = c0, Music163bot /music = c1],兜底 __none__。
   const enableJev = () => Object.assign(envValues, { JEV_ENABLED: true, JEV_MIN_CONFIDENCE: 0.6 });
 
   it('flag 关 → 一次都不调 Jev,照旧走 LLM judge(行为不变)', async () => {
     envValues.JEV_ENABLED = false;
-    setClassify({ bot: 'uzumaru_geoip_bot', command: '/geo', args: '1.1.1.1' });
+    setClassify({ bot: 'example_geoip_bot', command: '/geo', args: '1.1.1.1' });
     const ok = await routeLearnedCommand(-100, fmt('查下 1.1.1.1'));
     expect(ok).toBe(true);
     expect(callJevChoice).not.toHaveBeenCalled();
@@ -116,7 +116,7 @@ describe('routeLearnedCommand — Jev 结构化快路径', () => {
     const ok = await routeLearnedCommand(-100, fmt('啾咪 查下 1.1.1.1 是哪的'));
     expect(ok).toBe(true);
     expect(callJevChoice).toHaveBeenCalledTimes(1);
-    expect(tryDelegateCommand).toHaveBeenCalledWith(-100, 'uzumaru_geoip_bot', '/geo', ''); // ← args 空
+    expect(tryDelegateCommand).toHaveBeenCalledWith(-100, 'example_geoip_bot', '/geo', ''); // ← args 空
     expect(callWithFallback).not.toHaveBeenCalled(); // 快路径省掉了 LLM
   });
 
@@ -153,10 +153,10 @@ describe('routeLearnedCommand — Jev 结构化快路径', () => {
   it('降级:Jev 抛异常 → 不拖垮路由,退回 LLM judge', async () => {
     enableJev();
     callJevChoice.mockRejectedValueOnce(new Error('jev boom'));
-    setClassify({ bot: 'uzumaru_geoip_bot', command: '/geo', args: '8.8.8.8' });
+    setClassify({ bot: 'example_geoip_bot', command: '/geo', args: '8.8.8.8' });
     const ok = await routeLearnedCommand(-100, fmt('查 8.8.8.8'));
     expect(ok).toBe(true);
-    expect(tryDelegateCommand).toHaveBeenCalledWith(-100, 'uzumaru_geoip_bot', '/geo', '8.8.8.8');
+    expect(tryDelegateCommand).toHaveBeenCalledWith(-100, 'example_geoip_bot', '/geo', '8.8.8.8');
   });
 
   it('反向验证:Jev 返了个不在 ready 名单的答案 → 不静默绕过,退回 LLM judge', async () => {

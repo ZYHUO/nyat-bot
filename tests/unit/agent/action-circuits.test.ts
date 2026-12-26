@@ -14,6 +14,7 @@ import {
   publishActionCircuit,
   recordActionCircuitEvaluation,
   recordActionCircuitProposal,
+  rollbackActionCircuit,
   summarizeCircuitReplay,
 } from '../../../src/agent/action-circuits.js';
 
@@ -73,6 +74,27 @@ describe('evidence-gated action circuits', () => {
       hostReceiptIds: ['receipt-2'], replaySamples: 3, replaySuccesses: 3, falseSuccesses: 1,
     })?.status).toBe('unverified');
     expect(publishActionCircuit({ circuitId: candidate!.eventId, scope })).toBeNull();
+  });
+
+  it('retires a published circuit on rollback and refuses to resurrect it', () => {
+    const candidate = proposal();
+    expect(candidate).not.toBeNull();
+    expect(recordActionCircuitEvaluation({
+      circuitId: candidate!.eventId, scope, requestedStatus: 'verified', evaluatedAt: 1_700_000_010,
+      hostReceiptIds: ['receipt-1'], replaySamples: 3, replaySuccesses: 3, falseSuccesses: 0,
+    })?.status).toBe('verified');
+    expect(publishActionCircuit({ circuitId: candidate!.eventId, scope, publishedAt: 1_700_000_011 })?.inserted).toBe(true);
+    expect(listPublishedActionCircuits(scope, 10, 1_700_000_012)).toHaveLength(1);
+
+    expect(rollbackActionCircuit({
+      circuitId: candidate!.eventId, scope: { visibility: 'chat', chatId: -200 }, reason: 'wrong scope', rolledBackAt: 1_700_000_013,
+    })).toBeNull();
+    expect(rollbackActionCircuit({
+      circuitId: candidate!.eventId, scope, reason: 'canary regression', rolledBackAt: 1_700_000_014,
+    })?.inserted).toBe(true);
+
+    expect(listPublishedActionCircuits(scope, 10, 1_700_000_015)).toHaveLength(0);
+    expect(publishActionCircuit({ circuitId: candidate!.eventId, scope, publishedAt: 1_700_000_016 })).toBeNull();
   });
 
   it('summarizes bounded replay samples deterministically', () => {

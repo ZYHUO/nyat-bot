@@ -4,13 +4,11 @@ import { inspectMetaTaskScope } from '../meta/input-scope.js';
 import { CodeActAdmissionHeldError } from './work-lifecycle.js';
 
 interface ActivationConfig {
-  META_SUBAGENT_ENABLED?: boolean;
   CODEACT_ISOLATION_ENABLED?: boolean;
-  META_SUBAGENT_CHAT_IDS?: readonly number[];
   META_ACTIVATED_AT_SEC?: number;
 }
 export type CodeActActivationReason =
-  | 'meta_disabled' | 'isolation_disabled' | 'invalid_chat' | 'chat_outside_scope'
+  | 'isolation_disabled' | 'invalid_chat'
   | 'invalid_activation_epoch' | 'invalid_created_at' | 'predates_activation'
   | 'task_scope_invalid' | 'task_scope_unavailable'
   | 'pending_intent_missing' | 'pending_intent_mismatch'
@@ -24,12 +22,9 @@ export function checkCodeActActivation(
   subject: { chatId: unknown; createdAt?: unknown },
   config: ActivationConfig = env(),
 ): CodeActActivationDecision {
-  if (config.META_SUBAGENT_ENABLED !== true) return { allowed: false, reason: 'meta_disabled' };
   if (config.CODEACT_ISOLATION_ENABLED !== true) return { allowed: false, reason: 'isolation_disabled' };
   const { chatId, createdAt } = subject;
   if (typeof chatId !== 'number' || !Number.isSafeInteger(chatId) || chatId === 0) return { allowed: false, reason: 'invalid_chat' };
-  const scope = config.META_SUBAGENT_CHAT_IDS ?? [];
-  if (scope.length > 0 && !scope.includes(chatId)) return { allowed: false, reason: 'chat_outside_scope' };
   const epoch = config.META_ACTIVATED_AT_SEC ?? 0;
   if (!Number.isSafeInteger(epoch) || epoch <= 0 || !Number.isSafeInteger(epoch * 1000)) {
     return { allowed: false, reason: 'invalid_activation_epoch' };

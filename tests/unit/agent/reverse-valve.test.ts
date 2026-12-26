@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { beijingDateKey } from '../../../src/shared/beijing-time.js';
 
 let db: Database.Database;
 const envMock = vi.fn();
@@ -154,7 +155,7 @@ describe('valve wiring (Phase 14.1)', () => {
     // 连续 10 天深夜情绪倾诉
     const now = Math.floor(Date.now() / 1000);
     for (let d = 0; d < 10; d++) {
-      const day = new Date((now - d * 86400) * 1000).toISOString().slice(0, 10);
+      const day = beijingDateKey((now - d * 86400) * 1000);
       db.prepare(`INSERT OR REPLACE INTO dm_daily_stats (date, uid, msgs, night_msgs, emotion_msgs, session_min)
         VALUES (?, ?, 8, 7, 5, 90)`).run(day, 42);
     }
@@ -189,11 +190,30 @@ describe('valve wiring (Phase 14.1)', () => {
 
   it('computeRiskInput clamps to 0..1 ranges', () => {
     recordDmMessage(43, 'x'.repeat(5000));
-    const inp = computeRiskInput(43);
+    const inp = computeRiskInput(43).input;
     expect(inp.nightRatio).toBeGreaterThanOrEqual(0);
     expect(inp.nightRatio).toBeLessThanOrEqual(1);
     expect(inp.groupTalkRatio).toBeGreaterThanOrEqual(0);
     expect(inp.groupTalkRatio).toBeLessThanOrEqual(1);
+  });
+
+  it('no history is explicitly no_data → low risk', () => {
+    const read = computeRiskInput(777);
+    expect(read.status).toBe('no_data');
+    const risk = currentRiskLevel(777);
+    expect(risk.status).toBe('no_data');
+    expect(risk.level).toBe('low');
+  });
+
+  it('read failure is read_failed → unknown risk, never low', () => {
+    db.exec('DROP TABLE dm_daily_stats');
+    const read = computeRiskInput(42);
+    expect(read.status).toBe('read_failed');
+    const risk = currentRiskLevel(42);
+    expect(risk.status).toBe('read_failed');
+    expect(risk.level).toBe('unknown');
+    expect(buildValveHint(risk)).toBeUndefined();
+    expect(valveHumanizerTune(risk.level)).toBeUndefined();
   });
 });
 

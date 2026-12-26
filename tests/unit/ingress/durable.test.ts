@@ -3,11 +3,13 @@ import { readFileSync } from 'node:fs';
 import { Bot } from 'grammy';
 import type { Update } from 'grammy/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-const f = vi.hoisted(() => ({ config: { BOT_TOKEN: '123:synthetic', DURABLE_INGRESS_ENABLED: true }, db: undefined as unknown as Database.Database }));
+const f = vi.hoisted(() => ({ config: { BOT_TOKEN: '123:synthetic', DURABLE_INGRESS_ENABLED: true,
+  INBOX_RETENTION_ENABLED: false, INBOX_ARCHIVE_AFTER_MS: 86_400_000,
+  INBOX_ARCHIVE_RETAIN_MS: 2_592_000_000, INBOX_ARCHIVE_MAX_ROWS: 100_000 }, db: undefined as unknown as Database.Database }));
 vi.mock('../../../src/db/sqlite.js', () => ({ getDb: () => f.db }));
 vi.mock('../../../src/env.js', () => ({ env: () => f.config }));
 vi.mock('../../../src/shared/logger.js', () => ({ logger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
-import { acceptInbox, claimInbox, expireInboxClaims, getInboxEntry, listPendingInbox, settleInbox } from '../../../src/ingress/inbox-store.js';
+import { acceptInbox, archiveTerminalInbox, claimInbox, expireInboxClaims, getInboxEntry, holdPendingInbox, listPendingInbox, maintainInboxRetention, pruneInboxArchive, settleInbox } from '../../../src/ingress/inbox-store.js';
 import { durableTelegramMiddleware, installDurablePollingErrorHandler, runDurableIngress, startInboxRecovery, telegramEventIdentity } from '../../../src/ingress/durable.js';
 import { canonicalJson, createMessageEventIdentity } from '../../../src/shared/event-identity.js';
 const update = (id = 1, text = 'synthetic body'): Update => ({ update_id: id, message: { message_id: id, date: 100,
@@ -71,6 +73,56 @@ describe('durable input ownership and four times', () => {
     while (true) { const page = listPendingInbox('telegram', cursor, 64); if (!page.length) break;
       count += page.length; cursor = page[page.length - 1]!.sequence; }
     expect(count).toBe(601);
+  });
+});
+describe('terminal inbox archival and retention', () => {
+  const finish = (id = 1) => {
+    const entry = acceptInbox(input(id)); const claim = claimInbox(entry.eventId)!;
+    expect(settleInbox(claim, 'handler_returned')).toBe(true); return entry;
+  };
+  it('archives only aged terminal rows and preserves the accepted payload', () => {
+    const entry = finish();
+    expect(archiveTerminalInbox({ now: Date.now(), archiveAfterMs: 1 })).toBe(0);
+    vi.advanceTimersByTime(2);
+    expect(archiveTerminalInbox({ now: Date.now(), archiveAfterMs: 1 })).toBe(1);
+    expect(f.db.prepare('SELECT COUNT(*) AS n FROM ingress_inbox').get()).toEqual({ n: 0 });
+    expect(f.db.prepare('SELECT COUNT(*) AS n FROM ingress_inbox_archive').get()).toEqual({ n: 1 });
+    expect(getInboxEntry(entry.eventId)).toMatchObject({ eventId: entry.eventId, state: 'handler_returned', payload: update() });
+  });
+  it('applies archive TTL and count retention without touching unresolved input', () => {
+    finish(1); finish(2); finish(3);
+    const pending = acceptInbox(input(4)); const processing = acceptInbox(input(5)); claimInbox(processing.eventId);
+    const held = acceptInbox(input(6)); holdPendingInbox(held.eventId, 'scope_changed');
+    const unknown = acceptInbox(input(7)); const unknownClaim = claimInbox(unknown.eventId)!;
+    expect(settleInbox(unknownClaim, 'unknown', 'handler_failed_after_accept')).toBe(true);
+    vi.advanceTimersByTime(2);
+    expect(archiveTerminalInbox({ now: Date.now(), archiveAfterMs: 1 })).toBe(3);
+    expect(pruneInboxArchive({ now: Date.now(), retainMs: 2_592_000_000, maxRows: 2 })).toBe(1);
+    expect(f.db.prepare('SELECT COUNT(*) AS n FROM ingress_inbox_archive').get()).toEqual({ n: 2 });
+    expect(f.db.prepare('SELECT COUNT(*) AS n FROM ingress_inbox').get()).toEqual({ n: 4 });
+    expect(getInboxEntry(pending.eventId)?.state).toBe('pending');
+    expect(getInboxEntry(processing.eventId)?.state).toBe('processing');
+    expect(getInboxEntry(held.eventId)?.state).toBe('held');
+    expect(getInboxEntry(unknown.eventId)?.state).toBe('unknown');
+    vi.advanceTimersByTime(2_592_000_001);
+    expect(pruneInboxArchive({ now: Date.now(), retainMs: 2_592_000_000, maxRows: 2 })).toBe(2);
+    expect(f.db.prepare('SELECT COUNT(*) AS n FROM ingress_inbox_archive').get()).toEqual({ n: 0 });
+    expect(f.db.prepare('SELECT COUNT(*) AS n FROM ingress_inbox').get()).toEqual({ n: 4 });
+  });
+  it('does not replay an archived duplicate and retention is disabled by default', async () => {
+    const entry = finish(); vi.advanceTimersByTime(2);
+    expect(maintainInboxRetention({ now: Date.now() })).toEqual({ enabled: false, archived: 0, deleted: 0 });
+    expect(archiveTerminalInbox({ now: Date.now(), archiveAfterMs: 1 })).toBe(1);
+    const handler = vi.fn(async () => {});
+    await runDurableIngress(input(), handler);
+    expect(handler).not.toHaveBeenCalled(); expect(getInboxEntry(entry.eventId)?.state).toBe('handler_returned');
+  });
+  it('recovery tick runs configured archival', async () => {
+    finish(); f.config.INBOX_RETENTION_ENABLED = true; f.config.INBOX_ARCHIVE_AFTER_MS = 0;
+    const handler = vi.fn(async () => {});
+    const stop = startInboxRecovery('telegram', row => runDurableIngress({ ...input(), identity: row.identity, payload: row.payload }, handler));
+    await vi.advanceTimersByTimeAsync(1000); await stop();
+    expect(f.db.prepare('SELECT COUNT(*) AS n FROM ingress_inbox_archive').get()).toEqual({ n: 1 });
   });
 });
 describe('actual grammY middleware ordering', () => {

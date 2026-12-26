@@ -15,6 +15,7 @@
 import { getDb } from '../db/sqlite.js';
 import { env } from '../env.js';
 import { logger } from '../shared/logger.js';
+import { logTextMeta } from '../shared/log-text.js';
 import { callWithFallback } from '../ai/fallback.js';
 import { getUserContexts } from '../pipeline/context/manager.js';
 import { getUserProfilePrompt, buildProfileInjection } from '../tracking/user-profile.js';
@@ -121,7 +122,7 @@ export async function mergeGlobalProfile(uid: number): Promise<boolean> {
 
     const parsed = parseMergeJson(result.content);
     if (!parsed) {
-      logger.debug({ uid, raw: result.content.slice(0, 120) }, 'profile-merge: parse failed, water-mark not advanced');
+      logger.debug({ uid, ...logTextMeta(result.content, 120) }, 'profile-merge: parse failed, water-mark not advanced');
       return false;
     }
 

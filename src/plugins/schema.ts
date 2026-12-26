@@ -42,7 +42,7 @@ export const mcpServerSchema = z.object({
 }).strict();
 export type McpServerDefinition = z.infer<typeof mcpServerSchema>;
 
-export const pluginManifestSchema = z.object({
+export const pluginManifestBaseSchema = z.object({
   schemaVersion: z.literal(PLUGIN_SCHEMA_VERSION),
   id: idSchema,
   name: z.string().min(1).max(80),
@@ -58,7 +58,9 @@ export const pluginManifestSchema = z.object({
       : skill.execute,
   }))),
   mcpServers: z.array(mcpServerSchema).max(16).default([]),
-}).strict().superRefine((manifest, ctx) => {
+}).strict();
+
+export const pluginManifestSchema = pluginManifestBaseSchema.superRefine((manifest, ctx) => {
   if (manifest.skills.length === 0 && manifest.mcpServers.length === 0) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'plugin must contain at least one skill or MCP server' });
   }
@@ -89,6 +91,28 @@ export const pluginBundleSchema = z.object({
   manifest: pluginManifestSchema,
 }).strict();
 export type PluginBundle = z.infer<typeof pluginBundleSchema>;
+
+export const MOD_SCHEMA_VERSION = 1 as const;
+export const modManifestInputSchema = z.object({
+  schemaVersion: z.literal(MOD_SCHEMA_VERSION),
+  type: z.literal('mod').optional(),
+  id: idSchema,
+  name: z.string().min(1).max(80),
+  version: versionSchema,
+  description: z.string().min(1).max(500),
+  author: z.string().min(1).max(80).optional(),
+  permissions: z.array(permissionSchema).max(2).optional(),
+  skills: z.array(pluginSkillSchema).max(32).optional(),
+  mcpServers: z.array(mcpServerSchema).max(16).default([]),
+}).strict();
+export type ModManifestInput = z.infer<typeof modManifestInputSchema>;
+
+export const modBundleSchema = z.object({
+  schemaVersion: z.literal(MOD_SCHEMA_VERSION),
+  type: z.literal('mod').optional(),
+  manifest: modManifestInputSchema,
+}).strict();
+export type ModBundle = z.infer<typeof modBundleSchema>;
 
 const packageUrlSchema = z.string().min(1).max(2048).refine(value => {
   if (/^https:\/\//i.test(value)) return safeHttpsUrl(value);

@@ -21,7 +21,7 @@ describe('sendMessage marks the anchor answered', () => {
 
     // 直接验判据本身（不拉起整个 sender——它 import bot/redis/pino）
     const anchorId = 180091;
-    const chatId = -1003821093564;
+    const chatId = -1001000000009;
     // 复现 telegram.ts 里那段判据
     if (anchorId > 0) {
       await markMessageAnswered(chatId, anchorId);

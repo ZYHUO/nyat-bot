@@ -50,7 +50,7 @@ describe('Meta 路径的 bot 降噪（验证 bot 搭配）', () => {
     // 只查其中一边都会漏——判据在但没人调，就是"写了没接"。
     const { readFileSync } = await import('node:fs');
     const gate = readFileSync('src/bot/handlers/meta-bot-gate.ts', 'utf8');
-    const src = readFileSync('src/bot/handlers/message.ts', 'utf8');
+    const src = readFileSync('src/meta/commands.ts', 'utf8');
     // 判据：非对话型 bot 三类
     expect(gate).toContain("NON_CONVERSATIONAL");
     for (const cls of ['ad', 'verify', 'echo']) expect(gate).toContain(`'${cls}'`);

@@ -4,7 +4,7 @@ import { logger } from '../shared/logger.js';
 import { getAttentionAccumulator } from './attention.js';
 import { getGlobalState } from './global-state.js';
 import { runMetaSession } from './session.js';
-import type { AttentionItem } from './types.js';
+import type { AttentionItem, SubagentCallback } from './types.js';
 import { checkCodeActActivation } from '../subagent/activation-policy.js';
 import type { CodeActActivationReason } from '../subagent/activation-policy.js';
 import { holdMetaScopeInput, inspectMetaCallback } from './input-scope.js';
@@ -49,7 +49,6 @@ export async function metaTick(): Promise<void> {
   if (stopping) return;
   if (!ownsMetaLoop(getStartupOwnership())) return;
   if (ticking) return;
-  if (!env().META_SUBAGENT_ENABLED) return;
   ticking = true;
   const work = runMetaTick();
   activeTick = work;
@@ -63,11 +62,12 @@ export async function metaTick(): Promise<void> {
 
 async function runMetaTick(): Promise<void> {
   let flushed: AttentionItem[] = [];
+  let callbacks: SubagentCallback[] = [];
   try {
     const state = getGlobalState();
     await flushActivationHolds();
     const drainedCallbacks = await state.drainCallbacks();
-    const callbacks = [] as typeof drainedCallbacks;
+    callbacks = [];
     const acc = getAttentionAccumulator();
     for (const cb of drainedCallbacks) {
       // Check the original timestamp before ingestAsync assigns a new one.
@@ -88,6 +88,8 @@ async function runMetaTick(): Promise<void> {
         payload: { taskId: cb.taskId },
       });
     }
+    const acceptedCallbackIds = new Set(callbacks.map((cb) => cb.id));
+    await state.ackCallbacks(drainedCallbacks.filter((cb) => !acceptedCallbackIds.has(cb.id)).map((cb) => cb.id));
 
     // Drain due Meta defer items → re-ingest as Attention for Meta session to
     // reconsider. 不重跑 gate（与 wait-resume 一致：defer-resume 直接进 Attention，
@@ -109,6 +111,7 @@ async function runMetaTick(): Promise<void> {
             textPreview: d.textPreview,
             pressure: d.pressure,
             cognitiveAnchorEventId: d.cognitiveAnchorEventId,
+            dispatchDecision: d.dispatchDecision,
             payload: {
               ...(d.payload ?? {}),
               deferCount: d.deferCount,
@@ -124,14 +127,19 @@ async function runMetaTick(): Promise<void> {
       }
     }
 
-    if ((await acc.size()) === 0) return;
-    flushed = await acc.flush();
+    if ((await acc.size()) > 0) flushed = await acc.flush();
     if (flushed.length === 0 && callbacks.length === 0) return;
     await runMetaSession(flushed, callbacks);
+    await state.ackCallbacks(callbacks.map((cb) => cb.id));
   } catch (err) {
     logger.warn({ err }, 'metaTick failed');
     if (flushed.length) {
       await getAttentionAccumulator().requeue(flushed);
+    }
+    if (callbacks.length) {
+      await getGlobalState().requeueCallbacks(callbacks).catch((requeueError) => {
+        logger.warn({ err: requeueError }, 'metaTick callback requeue failed; processing recovery will retry');
+      });
     }
   }
 }
@@ -139,10 +147,6 @@ async function runMetaTick(): Promise<void> {
 export function startMetaLoop(): void {
   if (timer) return;
   stopping = false;
-  if (!env().META_SUBAGENT_ENABLED) {
-    logger.info('Meta loop not started (META_SUBAGENT_ENABLED=false)');
-    return;
-  }
   const ms = env().META_TICK_MS;
   timer = setInterval(() => {
     void metaTick();

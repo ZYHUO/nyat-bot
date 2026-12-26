@@ -2,6 +2,7 @@
 // Fallback chain + hedged request
 // ────────────────────────────────────────
 
+import { createHash } from 'node:crypto';
 import type { AICallOptions, AICallResult, AIProviderOptions } from './types.js';
 import { assertBudgetAlive, requestBudgetError, strictBudgetError, strictMaxTokens,
   STRICT_AI_DEADLINE_MS, STRICT_AI_MAX_REQUESTS, withinBudgetSignal } from './request-budget.js';
@@ -10,7 +11,7 @@ import { getUsage, getLabel } from './labels.js';
 import { emitLlmResult, emitLlmError } from './events.js';
 import { CooldownTracker } from './cooldown.js';
 import { AIError } from '../shared/errors.js';
-import { isCallerAbort } from '../shared/abort.js';
+import { isCallerAbort, sleepWithAbort } from '../shared/abort.js';
 import { logger } from '../shared/logger.js';
 import { getRedis } from '../db/redis.js';
 import { incrCounter } from '../metrics/registry.js';
@@ -18,6 +19,8 @@ import { env } from '../env.js';
 import { smartGroupReorder, recordSmartGroupResult, smartGroupAutoAssign, isAutoAssignEnabled } from './smart-group.js';
 import { acquireAiLease, getAiWorkload } from './workload.js';
 import type { AiInFlightLease } from './workload.js';
+import { AI_MAX_CONCURRENCY_PER_ACCOUNT, concurrencyAccountKey } from './concurrency.js';
+import { CallBudget } from './call-budget.js';
 
 function throwIfCallerAborted(signal: AbortSignal | undefined, labelName: string, model: string, error?: unknown): void {
   if (!isCallerAbort(signal)) return;
@@ -54,56 +57,127 @@ const INFLIGHT_TTL_SEC = 120;   // 泄漏保护：忘了 DECR 也会自己消掉
 // reply 链排队顺延的轮询间隔：占坑的请求通常几秒内跑完，1 秒一轮足够快，
 // 又不至于在等满上限（默认 20 秒）时把 Redis 打爆。
 const INFLIGHT_QUEUE_POLL_MS = 1000;
+const BREAKER_RECORDED = Symbol.for('nyatbot.ai.breakerRecorded');
+const METRICS_RECORDED = Symbol.for('nyatbot.ai.metricsRecorded');
 
-async function acquireInFlight(model: string, timeoutMs: number | undefined): Promise<AiInFlightLease | null> {
+async function acquireInFlight(
+  label: ReturnType<typeof getLabel>,
+  timeoutMs: number | undefined,
+): Promise<AiInFlightLease | null> {
   const config = env();
+  const accountKey = createHash('sha256')
+    .update(`${label.endpoint}|${label.apiKeys[0] ?? ''}`)
+    .digest('hex');
+  let accountLease: AiInFlightLease | null = null;
+  try {
+    if (config.AI_WORKLOAD_BUDGET_ENABLED) {
+      accountLease = await acquireAiLease(getRedis(), {
+        model: `account:${accountKey}`,
+        workload: getAiWorkload(),
+        totalLimit: AI_MAX_CONCURRENCY_PER_ACCOUNT,
+        backgroundLimit: Math.max(0, AI_MAX_CONCURRENCY_PER_ACCOUNT - 1),
+        timeoutMs: timeoutMs ?? 0,
+      });
+    } else {
+      const redis = getRedis();
+      if (typeof redis.incr !== 'function') {
+        accountLease = { release: async () => {} };
+      } else {
+      const key = `xxb:ai:inflight-account:${accountKey}`;
+      const n = await redis.incr(key);
+      if (n <= AI_MAX_CONCURRENCY_PER_ACCOUNT) {
+        if (n === 1) await redis.expire(key, INFLIGHT_TTL_SEC);
+        let released = false;
+        accountLease = {
+          async release(): Promise<void> {
+            if (released) return;
+            released = true;
+            try { await redis.decr(key); } catch { /* TTL fallback. */ }
+          },
+        };
+      } else {
+        await redis.decr(key);
+      }
+      }
+    }
+  } catch (err) {
+    logger.warn({ label: label.name, workload: getAiWorkload(), err }, 'AI account admission unavailable');
+    incrCounter('llm_account_admission_error_total', { label: label.name });
+    return null;
+  }
+  if (!accountLease) {
+    incrCounter('llm_account_cap_skipped_total', { label: label.name });
+    return null;
+  }
+
+  let modelLease: AiInFlightLease | null = null;
   if (config.AI_WORKLOAD_BUDGET_ENABLED) {
     try {
-      const lease = await acquireAiLease(getRedis(), {
-        model,
+      modelLease = await acquireAiLease(getRedis(), {
+        model: label.model,
         workload: getAiWorkload(),
         totalLimit: config.AI_MAX_INFLIGHT_PER_MODEL,
         backgroundLimit: config.AI_MAX_BACKGROUND_INFLIGHT_PER_MODEL,
-        // Every fallback attempt has a usage timeout. Refuse unbounded attempts
-        // instead of admitting one whose lease could expire while it still runs.
         timeoutMs: timeoutMs ?? 0,
       });
-      if (!lease) {
-        incrCounter('llm_workload_cap_skipped_total', { model, workload: getAiWorkload() });
-        return null;
-      }
-      return {
-        async release(): Promise<void> {
-          try { await lease.release(); } catch (err) {
-            logger.warn({ model, err }, 'AI workload lease release failed; expiry will recover it');
-          }
-        },
-      };
     } catch (err) {
-      logger.warn({ model, workload: getAiWorkload(), err }, 'AI workload admission unavailable');
-      incrCounter('llm_workload_admission_error_total', { model, workload: getAiWorkload() });
-      return null;
+      logger.warn({ label: label.name, workload: getAiWorkload(), err }, 'AI workload admission unavailable');
+      incrCounter('llm_workload_admission_error_total', { label: label.name });
+    }
+  } else {
+    try {
+      const redis = getRedis();
+      if (typeof redis.incr !== 'function') {
+        modelLease = { release: async () => {} };
+      } else {
+        const cap = config.AI_MAX_INFLIGHT_PER_MODEL;
+        const key = INFLIGHT_KEY(label.model);
+        const n = await redis.incr(key);
+        if (n > cap) {
+          await redis.decr(key);
+        } else {
+          if (n === 1) await redis.expire(key, INFLIGHT_TTL_SEC);
+          let released = false;
+          modelLease = {
+            async release(): Promise<void> {
+              if (released) return;
+              released = true;
+              try { await redis.decr(key); } catch { /* Legacy TTL fallback. */ }
+            },
+          };
+        }
+      }
+    } catch (err) {
+      logger.warn({ label: label.name, err }, 'AI model admission unavailable');
+      incrCounter('llm_model_admission_error_total', { label: label.name });
     }
   }
 
-  // Flag off: preserve legacy cap and Redis failure fail-open behavior.
-  try {
-    const redis = getRedis();
-    const cap = config.AI_MAX_INFLIGHT_PER_MODEL;
-    const key = INFLIGHT_KEY(model);
-    const n = await redis.incr(key);
-    if (n > cap) { await redis.decr(key); return null; }
-    // 只在第一个占坑者身上设 TTL：只要有一个人在飞，key 就在。
-    if (n === 1) await redis.expire(key, INFLIGHT_TTL_SEC);
-    let released = false;
-    return {
-      async release(): Promise<void> {
-        if (released) return;
-        released = true;
-        try { await redis.decr(key); } catch { /* Legacy TTL fallback. */ }
-      },
-    };
-  } catch { return { release: async () => {} }; }
+  if (!modelLease) {
+    await accountLease.release().catch((err) => logger.warn({ err, label: label.name }, 'AI account lease release failed'));
+    incrCounter('llm_inflight_cap_skipped_total', { label: label.name, model: label.model });
+    return null;
+  }
+
+  let released = false;
+  return {
+    async release(): Promise<void> {
+      if (released) return;
+      released = true;
+      // Either Redis command can stall or reject. Start both before waiting;
+      // callers intentionally detach cleanup after provider settlement.
+      await Promise.all([
+        modelLease!.release().catch(err => logger.warn({ err, label: label.name }, 'AI model lease release failed')),
+        accountLease!.release().catch(err => logger.warn({ err, label: label.name }, 'AI account lease release failed')),
+      ]);
+    },
+  };
+}
+
+// A failed breaker reset must not discard an already paid-for response.
+async function recordProviderSuccess(cooldown: CooldownTracker, model: string): Promise<void> {
+  try { await cooldown.recordSuccess(model); }
+  catch (err) { logger.warn({ err, model }, 'AI breaker reset failed'); }
 }
 
 /** Include provider account-queue wait in the lease's finite attempt budget. */
@@ -148,6 +222,20 @@ export async function callWithFallback(options: AICallOptions): Promise<AICallRe
 }
 
 async function callWithFallbackInner(options: AICallOptions): Promise<AICallResult> {
+  // strict 路径自带 45s / 2 请求合同（request-budget.ts），不再叠加逻辑调用预算。
+  const envCfg = env();
+  const strictPath = Boolean(options.beforeProviderRequest);
+  const deadlineMs = strictPath ? 0 : (options.totalTimeoutMs ?? envCfg.AI_CALL_DEADLINE_MS ?? 0);
+  const maxAttempts = strictPath ? 0 : (options.maxAttempts ?? envCfg.AI_MAX_ATTEMPTS_PER_CALL ?? 0);
+  const budget = deadlineMs > 0 || maxAttempts > 0 ? new CallBudget({ deadlineMs, maxAttempts }) : null;
+  try {
+    return await callWithFallbackCore(options, budget);
+  } finally {
+    budget?.dispose();
+  }
+}
+
+async function callWithFallbackCore(options: AICallOptions, budget: CallBudget | null): Promise<AICallResult> {
   const usage = getUsage(options.usage);
   const manualNames = [usage.label, ...usage.backups];
 
@@ -186,6 +274,22 @@ async function callWithFallbackInner(options: AICallOptions): Promise<AICallResu
     systemCachePrefix: options.systemCachePrefix,
     ...(options.beforeProviderRequest ? { beforeProviderRequest: options.beforeProviderRequest } : {}),
   };
+  // 逻辑调用的总 deadline 合并进每次尝试的 signal；caller signal 仍单独用于
+  // 「外部打断不 fallback」判定（deadline 的 TimeoutError 不是 caller abort）。
+  if (budget?.signal) {
+    callOpts.signal = options.signal ? AbortSignal.any([options.signal, budget.signal]) : budget.signal;
+  }
+
+  let budgetStopRecorded = false;
+  const recordBudgetStop = (outcome: 'deadline' | 'attempts'): void => {
+    if (budgetStopRecorded) return;
+    budgetStopRecorded = true;
+    incrCounter('llm_call_budget_total', { usage: options.usage, outcome });
+  };
+  const deadlineError = (): AIError => {
+    recordBudgetStop('deadline');
+    return new AIError('AI call deadline exceeded', 'unknown', 'unknown', 'AI_CALL_DEADLINE');
+  };
 
   const errors: Error[] = [];
   let hedgeTriedLabel: string | undefined;
@@ -209,43 +313,52 @@ async function callWithFallbackInner(options: AICallOptions): Promise<AICallResu
     labelName: string,
     label: ReturnType<typeof getLabel>,
   ): Promise<void> => {
-    const isContentRejected = err instanceof AIError && err.code === 'AI_CONTENT_REJECTED';
-    if (isContentRejected) {
-      logger.warn({ label: labelName, chatId: options.chatId, usage: options.usage, err: err.message }, 'Content rejected by safety filter, trying next provider (not counted against breaker)');
-      incrCounter('llm_content_rejected_total', { label: labelName, usage: options.usage ?? 'unknown' });
+    // 总 deadline 触发的 abort 不是 provider 故障：不记冷却/熔断/指标。
+    if (budget?.deadlineExceeded) {
+      logger.debug({ label: labelName, usage: options.usage }, 'AI call deadline exceeded — skipping failure accounting');
+      return;
     }
-
-    if (err instanceof AIError && err.code === 'AI_RATE_LIMIT') {
-      await cooldown.setCooldown(label.model);
+    const error = err instanceof Error ? err : new Error(String(err));
+    const marked = error as Error & { [BREAKER_RECORDED]?: boolean; [METRICS_RECORDED]?: boolean };
+    const isContentRejected = error instanceof AIError && error.code === 'AI_CONTENT_REJECTED';
+    if (!marked[BREAKER_RECORDED]) {
+      marked[BREAKER_RECORDED] = true;
+      if (isContentRejected) {
+        logger.warn({ label: labelName, chatId: options.chatId, usage: options.usage, err: error.message }, 'Content rejected by safety filter, trying next provider (not counted against breaker)');
+        incrCounter('llm_content_rejected_total', { label: labelName, usage: options.usage ?? 'unknown' });
+      }
+      if (error instanceof AIError && error.code === 'AI_RATE_LIMIT') {
+        await cooldown.setCooldown(label.model);
+      }
+      // round 71: round 70 实测 dshkimi 的 403 已变成 access_terminated_error，
+      // 但消息体仍带 concurrent request limit；保留文案判据才能命中长冷却。
+      // round 182: 分级不能反过来改宽。round 83 的 403 长冷却实测把死循环从
+      // 570 次/天压到可控；round 148 也量到宽正则会把普通 RPM 限流一并罚成 300s。
+      // round 197: 相邻 concurrent-limit 失败有 87% 落在 300s 内，原因是
+      // check-then-launch 非原子；所以冷却上架必须保留可读日志。
+      // 历史普通 RPM 形状 rate.?limit / too many requests 只走短期冷却。
+      const msg0 = err instanceof AIError ? err.message : '';
+      if (/concurrent request limit|in-flight|concurrent requests/i.test(msg0)
+        || /access_terminated_error|overloaded/i.test(msg0)) {
+        await cooldown.setCooldown(label.model, RATE_LIMIT_COOLDOWN_SEC);
+        logger.info({ label: labelName, model: label.model, cooldownSec: RATE_LIMIT_COOLDOWN_SEC },
+          'llm: concurrent-limit cooldown armed');
+      } else if (err instanceof AIError && err.code === 'AI_RATE_LIMIT') {
+        incrCounter('llm_short_cooldown_total', { label: labelName });
+      }
+      const errCode = err instanceof AIError ? err.code : 'AI_UNKNOWN';
+      const tripped = isContentRejected ? false : await cooldown.recordFailure(label.model, errCode);
+      if (tripped) {
+        const remaining = await cooldown.getRemainingSeconds(label.model);
+        logger.warn({ label: labelName, model: label.model, errCode, breakerSec: remaining }, 'Circuit breaker tripped');
+      }
     }
-    // round 71: round 70 实测 dshkimi 的 403 会只保留 access_terminated_error
-    // 类型而换掉文案，因此长冷却判据不能只匹配 concurrent request limit。
-    // round 182: round 83 为 403 concurrent limit 加了 5 分钟冷却，但旧正则
-    // concurrent request limit|rate.?limit|too many requests 把普通 RPM 限流也
-    // 覆盖成 300s；round 148 量到 All labels exhausted 从 138/天涨到
-    // 1600-2700/天。这里按解除条件的物理形状分级：concurrent limit 等在飞
-    // 请求跑完，RPM / too many requests 走上面的 60s 短期冷却。
-    // round 197: 同 model 相邻两次被打的间隔 87% 落在 300s 冷却期内，甚至有
-    // 0-1 秒；假说是 check-then-launch 非原子，所以冷却上架必须打 info。
-    const msg0 = err instanceof AIError ? err.message : '';
-    if (/concurrent request limit|in-flight|concurrent requests/i.test(msg0)
-      || /access_terminated_error|overloaded/i.test(msg0)) {
-      await cooldown.setCooldown(label.model, RATE_LIMIT_COOLDOWN_SEC);
-      logger.info({ label: labelName, model: label.model, cooldownSec: RATE_LIMIT_COOLDOWN_SEC },
-        'llm: concurrent-limit cooldown armed');
-    } else if (err instanceof AIError && err.code === 'AI_RATE_LIMIT') {
-      incrCounter('llm_short_cooldown_total', { label: labelName });
+    if (!marked[METRICS_RECORDED]) {
+      marked[METRICS_RECORDED] = true;
+      if (!options.suppressMetrics) emitLlmError(options.usage, labelName, label.model, options.chatId, error);
     }
-
-    const errCode = err instanceof AIError ? err.code : 'AI_UNKNOWN';
-    const tripped = isContentRejected ? false : await cooldown.recordFailure(label.model, errCode);
-    if (tripped) {
-      const remaining = await cooldown.getRemainingSeconds(label.model);
-      logger.warn({ label: labelName, model: label.model, errCode, breakerSec: remaining }, 'Circuit breaker tripped');
-    }
-    if (!options.suppressMetrics) emitLlmError(options.usage, labelName, label.model, options.chatId);
     void recordSmartGroupResult(labelName, 0, false);
-    logger.warn({ label: labelName, err: err instanceof Error ? err.message : String(err) }, 'Label failed, trying next');
+    logger.warn({ label: labelName, err: error.message }, 'Label failed, trying next');
   };
 
   const accountedResults = new WeakSet<AICallResult>();
@@ -261,14 +374,22 @@ async function callWithFallbackInner(options: AICallOptions): Promise<AICallResu
     (m) => Array.isArray(m.content) && m.content.some((p) => p.type === 'image'),
   );
 
+  const busyAccountBuckets = new Set<string>();
+
   for (let i = 0; i < smartOrderedNames.length; i++) {
     if (options.beforeProviderRequest) assertBudgetAlive(options.signal);
+    if (budget?.deadlineExceeded) throw deadlineError();
     const labelName = smartOrderedNames[i]!;
 
     // Skip label already tried as a hedge
     if (labelName === hedgeTriedLabel) continue;
 
     const label = getLabel(labelName);
+    const bucketKey = concurrencyAccountKey(label.endpoint, label.apiKeys[0]);
+    if (busyAccountBuckets.has(bucketKey)) {
+      logger.debug({ label: labelName, usage: options.usage }, 'Skipping label sharing saturated account concurrency bucket');
+      continue;
+    }
 
     if (hasImageParts && label.capabilities?.vision === false) {
       logger.debug({ label: labelName, model: label.model }, 'Skipping text-only label for image call');
@@ -285,9 +406,15 @@ async function callWithFallbackInner(options: AICallOptions): Promise<AICallResu
       continue;
     }
 
+    if (budget && !budget.canAttempt()) {
+      recordBudgetStop(budget.deadlineExceeded ? 'deadline' : 'attempts');
+      if (budget.deadlineExceeded) throw deadlineError();
+      break;
+    }
+
     // Use the actual label timeout for lease expiry, including caller caps.
     const attemptOpts = attemptOptsFor(label, callOpts, options.maxTimeoutMs);
-    const lease = await acquireInFlight(label.model, attemptOpts.timeout);
+    const lease = await acquireInFlight(label, attemptOpts.timeout);
     if (!lease) {
       logger.debug({ label: labelName, model: label.model, cap: env().AI_MAX_INFLIGHT_PER_MODEL },
         'Skipping model at in-flight cap');
@@ -303,14 +430,24 @@ async function callWithFallbackInner(options: AICallOptions): Promise<AICallResu
       // Hedged request: if this is the primary and there's a backup,
       // race with a delayed backup call.
       // Only skip a backup in the next iteration if it actually started.
-      if (i === 0 && smartOrderedNames.length > 1 && hedgeDelayMs > 0) {
+      const hedgeAllowed = !budget || budget.maxAttempts === 0
+        || (budget.maxAttempts - budget.attemptsUsed) >= 2;
+      if (i === 0 && smartOrderedNames.length > 1 && hedgeDelayMs > 0 && hedgeAllowed) {
+        if (budget && !budget.consumeAttempt()) {
+          recordBudgetStop(budget.deadlineExceeded ? 'deadline' : 'attempts');
+          if (budget.deadlineExceeded) throw deadlineError();
+          break;
+        }
         const hedgeLabel = getLabel(smartOrderedNames[1]!);
         leaseOwnedByHedge = true;
         const result = await hedgedCall(
           label, hedgeLabel, options.messages, callOpts, hedgeDelayMs, cooldown,
           options.rejectEmpty ?? false, options.maxTimeoutMs,
           options.usage, options.suppressMetrics ?? false, options.chatId,
-          lease, () => { hedgeTriedLabel = hedgeLabel.name; },
+          lease, () => {
+            hedgeTriedLabel = hedgeLabel.name;
+            if (budget) budget.consumeAttempt();
+          }, recordAttemptFailure,
         );
         throwIfCallerAborted(options.signal, labelName, label.model);
         // rejectEmpty 已在 hedgedCall 内对两跳都施加;这里再兜一层,空则落到下个 backup。
@@ -320,6 +457,11 @@ async function callWithFallbackInner(options: AICallOptions): Promise<AICallResu
         return result;
       }
 
+      if (budget && !budget.consumeAttempt()) {
+        recordBudgetStop(budget.deadlineExceeded ? 'deadline' : 'attempts');
+        if (budget.deadlineExceeded) throw deadlineError();
+        break;
+      }
       const result = await callModelWithinLeaseTimeout(label, options.messages, attemptOpts);
       if (isCallerAbort(options.signal)) accountResult(result, 'discarded');
       throwIfCallerAborted(options.signal, labelName, label.model);
@@ -327,12 +469,13 @@ async function callWithFallbackInner(options: AICallOptions): Promise<AICallResu
         throw new AIError('Empty response', labelName, label.model, 'AI_EMPTY');
       }
       // 成功 → 重置熔断失败计数
-      await cooldown.recordSuccess(label.model);
+      await recordProviderSuccess(cooldown, label.model);
       if (isCallerAbort(options.signal)) accountResult(result, 'discarded');
       throwIfCallerAborted(options.signal, labelName, label.model);
       // 观测:落到 backup(主模型失败/被拒后换的第 i 跳)成功时记 label+usage+耗时,
       // 便于盯 fallback 命中(尤其回复链里 mundo)与其真实耗时。只在 fallback 时打。
       if (i > 0) {
+        incrCounter('llm_fallback_winner_total', { usage: options.usage, attempt: i });
         logger.info(
           { usage: options.usage, label: labelName, model: label.model, attempt: i, latencyMs: result.latencyMs },
           'Fallback label used',
@@ -346,7 +489,6 @@ async function callWithFallbackInner(options: AICallOptions): Promise<AICallResu
       const denied = strictBudgetError(err);
       if (denied) throw denied;
       if (options.beforeProviderRequest) assertBudgetAlive(options.signal);
-      errors.push(err instanceof Error ? err : new Error(String(err)));
 
       // External abort (turn interrupt) — don't fallback, surface immediately.
       // 按 reason 区分:超时引发的 abort(TimeoutError)继续走 fallback 链。
@@ -355,7 +497,12 @@ async function callWithFallbackInner(options: AICallOptions): Promise<AICallResu
           ? err
           : new AIError('Aborted by caller', labelName, label.model, 'AI_ABORTED');
       }
-
+      // 总 deadline 到点：整条逻辑调用结束，不把超时算作 provider 失败。
+      if (budget?.deadlineExceeded) throw deadlineError();
+      if (err instanceof AIError && err.code === 'AI_CONCURRENCY_BUSY') {
+        busyAccountBuckets.add(bucketKey);
+      }
+      errors.push(err instanceof Error ? err : new Error(String(err)));
       await recordAttemptFailure(err, labelName, label);
     } finally {
       // Hedge attempts own their leases until EACH provider promise settles,
@@ -379,15 +526,20 @@ async function callWithFallbackInner(options: AICallOptions): Promise<AICallResu
   // 总等待由 AI_INFLIGHT_WAIT_MAX_SEC 封顶（0 = 关闭顺延）；调用方给了
   // maxTimeoutMs 时再被它封顶，取两者较小。排队中只要有候选真的发起了
   // 调用，就按正常失败路径记账并继续看同轮 backup，不再每秒重复放大。
+  if (budget?.deadlineExceeded) throw deadlineError();
+  if (budget?.attemptsExhausted) recordBudgetStop('attempts');
+
   const inflightWaitMaxSec = env().AI_INFLIGHT_WAIT_MAX_SEC ?? 20;
   if (
     errors.length === 0 && blockedByInFlight && shortestCooldownSec === 0
     && (options.usage === 'reply' || options.usage === 'reply_tools')
     && !options.beforeProviderRequest && inflightWaitMaxSec > 0
+    && (!budget || (budget.canAttempt() && budget.remainingMs() > 0))
   ) {
     const queueBudgetMs = Math.min(
       inflightWaitMaxSec * 1000,
       options.maxTimeoutMs ?? Number.POSITIVE_INFINITY,
+      budget?.remainingMs() ?? Number.POSITIVE_INFINITY,
     );
     const queueDeadlineMs = Date.now() + queueBudgetMs;
     logger.debug(
@@ -397,20 +549,24 @@ async function callWithFallbackInner(options: AICallOptions): Promise<AICallResu
     let queueAttempted = false;
     while (Date.now() < queueDeadlineMs) {
       if (options.signal?.aborted) break;
+      if (budget?.deadlineExceeded) break;
       const remainingMs = queueDeadlineMs - Date.now();
       if (remainingMs <= 0) break;
-      await new Promise((r) => setTimeout(r, Math.min(INFLIGHT_QUEUE_POLL_MS, remainingMs)));
+      await sleepWithAbort(Math.min(INFLIGHT_QUEUE_POLL_MS, remainingMs), budget?.signal);
       if (options.signal?.aborted || Date.now() >= queueDeadlineMs) break;
+      if (budget?.deadlineExceeded) break;
       for (const labelName of smartOrderedNames) {
         if (Date.now() >= queueDeadlineMs) break;
+        if (budget?.deadlineExceeded) break;
         const label = getLabel(labelName);
         if (hasImageParts && label.capabilities?.vision === false) continue;
+        if (busyAccountBuckets.has(concurrencyAccountKey(label.endpoint, label.apiKeys[0]))) continue;
         if (await cooldown.isCoolingDown(label.model)) continue;
         throwIfCallerAborted(options.signal, labelName, label.model);
         if (Date.now() >= queueDeadlineMs) break;
         // 排队重试也必须占坑，不能绕过在飞上限（同下面冷却等待块的规矩）。
         const attemptOpts = attemptOptsFor(label, callOpts, options.maxTimeoutMs);
-        const lease = await acquireInFlight(label.model, attemptOpts.timeout);
+        const lease = await acquireInFlight(label, attemptOpts.timeout);
         if (!lease) {
           incrCounter('llm_inflight_cap_skipped_total', { label: labelName, model: label.model });
           continue;
@@ -421,6 +577,12 @@ async function callWithFallbackInner(options: AICallOptions): Promise<AICallResu
         }
         if (Date.now() >= queueDeadlineMs) {
           void lease.release();
+          break;
+        }
+        if (budget && !budget.consumeAttempt()) {
+          void lease.release();
+          recordBudgetStop(budget.deadlineExceeded ? 'deadline' : 'attempts');
+          if (budget.deadlineExceeded) throw deadlineError();
           break;
         }
         try {
@@ -436,7 +598,7 @@ async function callWithFallbackInner(options: AICallOptions): Promise<AICallResu
             await recordAttemptFailure(empty, labelName, label);
             continue;
           }
-          await cooldown.recordSuccess(label.model);
+          await recordProviderSuccess(cooldown, label.model);
           if (isCallerAbort(options.signal)) accountResult(result, 'discarded');
           throwIfCallerAborted(options.signal, labelName, label.model);
           accountResult(result, 'ok');
@@ -460,6 +622,7 @@ async function callWithFallbackInner(options: AICallOptions): Promise<AICallResu
       // 已在同一轮继续试过，剩余失败交回最终错误路径。
       if (queueAttempted) break;
     }
+    if (budget?.deadlineExceeded) throw deadlineError();
     // 等满上限仍全被挡下：记一笔，然后 fall through 到原有逻辑（冷却等待块
     // 与最终抛错保持不变）。被 signal 中断的不算 still_blocked。
     if (!queueAttempted && errors.length === 0 && !isCallerAbort(options.signal)) {
@@ -485,28 +648,35 @@ async function callWithFallbackInner(options: AICallOptions): Promise<AICallResu
   // maxTimeoutMs 的延迟敏感路径（heart/gate）不等——它们本来就该快速失败。
   // `waitIfCooling` 让后台批任务覆盖"有 maxTimeoutMs/signal 就不等"的默认——
   // 它们不怕等，却因为设了那两条而被排除在这个重试之外。
-  const mayWait = !options.beforeProviderRequest && (options.waitIfCooling || (!options.maxTimeoutMs && !options.signal));
+  const mayWait = !options.beforeProviderRequest
+    && (options.waitIfCooling || (!options.maxTimeoutMs && !options.signal))
+    && (!budget || (budget.canAttempt() && budget.remainingMs() >= 1000));
   // 被在飞上限挡下时没有剩余冷却可参照：占坑的请求通常几秒内跑完，等一小会再试一次。
   // 只对**明确声明不怕等**的调用方（waitIfCooling）开放——默认路径（没有 maxTimeoutMs/signal
   // 的调用也算 mayWait）保持原行为，不因为这条改动多等；延迟敏感路径照旧立刻失败。
   const inFlightWaitSec = blockedByInFlight && shortestCooldownSec === 0 && options.waitIfCooling ? 3 : 0;
   if ((shortestCooldownSec > 0 || inFlightWaitSec > 0) && mayWait) {
     waitedOnce = true;
-    const waitSec = shortestCooldownSec > 0 ? Math.min(shortestCooldownSec + 1, 15) : inFlightWaitSec;
-    logger.debug(
-      { usage: options.usage, waitSec, candidates: smartOrderedNames },
-      'all candidates cooling — waiting for the shortest to recover, then retrying once',
-    );
-    await new Promise((r) => setTimeout(r, waitSec * 1000));
+    const baseWaitSec = shortestCooldownSec > 0 ? Math.min(shortestCooldownSec + 1, 15) : inFlightWaitSec;
+    const waitSec = Math.min(baseWaitSec, budget ? Math.floor(budget.remainingMs() / 1000) : Number.POSITIVE_INFINITY);
+    if (waitSec > 0) {
+      logger.debug(
+        { usage: options.usage, waitSec, candidates: smartOrderedNames },
+        'all candidates cooling — waiting for the shortest to recover, then retrying once',
+      );
+      await sleepWithAbort(waitSec * 1000, budget?.signal);
+    }
     throwIfCallerAborted(options.signal, 'unknown', 'unknown');
+    if (budget?.deadlineExceeded) throw deadlineError();
     for (const labelName of smartOrderedNames) {
+      if (budget?.deadlineExceeded) throw deadlineError();
       const label = getLabel(labelName);
       if (await cooldown.isCoolingDown(label.model)) continue;
       throwIfCallerAborted(options.signal, labelName, label.model);
       // 重试也要占坑：否则等完之后直接发车，会绕过在飞上限（被挡下的那批正是为了不撞账号并发上限）。
       // 占不到就跳过这个候选，由下一个候选或最终的全灭路径兜。
       const attemptOpts = attemptOptsFor(label, callOpts, options.maxTimeoutMs);
-      const lease = await acquireInFlight(label.model, attemptOpts.timeout);
+      const lease = await acquireInFlight(label, attemptOpts.timeout);
       if (!lease) {
         incrCounter('llm_inflight_cap_skipped_total', { label: labelName, model: label.model });
         continue;
@@ -515,12 +685,20 @@ async function callWithFallbackInner(options: AICallOptions): Promise<AICallResu
         void lease.release();
         throwIfCallerAborted(options.signal, labelName, label.model);
       }
+      if (budget && !budget.consumeAttempt()) {
+        void lease.release();
+        recordBudgetStop(budget.deadlineExceeded ? 'deadline' : 'attempts');
+        if (budget.deadlineExceeded) throw deadlineError();
+        break;
+      }
       try {
         const result = await callModelWithinLeaseTimeout(label, options.messages, attemptOpts);
         if (isCallerAbort(options.signal)) accountResult(result, 'discarded');
         throwIfCallerAborted(options.signal, labelName, label.model);
-        if (options.rejectEmpty && !result.content.trim()) continue;
-        await cooldown.recordSuccess(label.model);
+        if (options.rejectEmpty && !result.content.trim()) {
+          throw new AIError('Empty response', labelName, label.model, 'AI_EMPTY');
+        }
+        await recordProviderSuccess(cooldown, label.model);
         if (isCallerAbort(options.signal)) accountResult(result, 'discarded');
         throwIfCallerAborted(options.signal, labelName, label.model);
         accountResult(result, 'ok');
@@ -533,13 +711,21 @@ async function callWithFallbackInner(options: AICallOptions): Promise<AICallResu
       } catch (err) {
         throwIfCallerAborted(options.signal, labelName, label.model, err);
         errors.push(err instanceof Error ? err : new Error(String(err)));
-        if (err instanceof AIError && err.code === 'AI_RATE_LIMIT') void cooldown.setCooldown(label.model);
-        void cooldown.recordFailure(label.model, err instanceof AIError ? err.code : 'AI_UNKNOWN');
+        await recordAttemptFailure(err, labelName, label).catch(error => {
+          logger.warn({ err: error, label: labelName }, 'AI retry failure accounting failed');
+        });
       } finally {
         void lease.release();
       }
     }
   }
+
+  if (budget?.deadlineExceeded) throw deadlineError();
+
+  // The cooldown retry may have actually reached a provider. Preserve its
+  // error instead of reporting that every candidate was skipped.
+  const retryError = errors.at(-1);
+  if (retryError) throw retryError;
 
   // 一次都没尝试过就"全灭"——所有候选都被熔断/429 冷却跳过。
   //
@@ -599,6 +785,7 @@ async function hedgedCall(
   chatId: number | undefined,
   primaryLease: AiInFlightLease,
   onHedgeStarted: () => void,
+  onAttemptFailure: (err: unknown, labelName: string, label: ReturnType<typeof getLabel>) => Promise<void>,
 ): Promise<AICallResult> {
   const toError = (err: unknown) => (err instanceof Error ? err : new Error(String(err)));
 
@@ -612,6 +799,7 @@ async function hedgedCall(
   type AttemptId = 'primary' | 'hedge';
   const controllers = new Map<AttemptId, AbortController>();
   let settledWinner: AttemptId | null = null;
+  let hedgeStarted = false;
   const fulfilledResults = new Map<AttemptId, AICallResult>();
   const accountedAttempts = new Set<AttemptId>();
   const accountFulfilled = (winner: AttemptId | null): void => {
@@ -621,6 +809,7 @@ async function hedgedCall(
       const outcome = winner === attemptId ? 'ok' : 'discarded';
       if (!suppressMetrics) emitLlmResult(usage, result, chatId, outcome);
       if (outcome === 'discarded') {
+        if (hedgeStarted) incrCounter('llm_hedge_loser_discarded_total', { usage });
         logger.info(
           { usage, label: result.label, tokens: result.tokenUsage?.total },
           'Hedge loser completed anyway — tokens billed, counted as discarded',
@@ -670,19 +859,13 @@ async function hedgedCall(
         ? err
         : new AIError('Aborted by caller', primaryLabel.name, primaryLabel.model, 'AI_ABORTED'));
     }
-    if (err instanceof AIError && err.code === 'AI_RATE_LIMIT') {
-      void cooldown.setCooldown(primaryLabel.model);
-    }
-    // 熔断记录
-    const errCode = err instanceof AIError ? err.code : 'AI_UNKNOWN';
-    void cooldown.recordFailure(primaryLabel.model, errCode).then((tripped) => {
-      if (tripped) logger.warn({ label: primaryLabel.name, model: primaryLabel.model, errCode }, 'Circuit breaker tripped (hedge primary)');
-    });
-    return Promise.reject(toError(err));
+    // A winning hedge cancels the primary via its private controller, not
+    // callOpts.signal. Transports can wrap the reason, so use race state.
+    if (settledWinner === 'hedge') throw toError(err);
+    return onAttemptFailure(err, primaryLabel.name, primaryLabel).then(() => Promise.reject(toError(err)));
   });
 
   // After hedgeDelayMs, start hedge if primary hasn't resolved yet and hedge isn't cooling down
-  let hedgeStarted = false;
   let cancelHedgeWait = (): void => {};
   const hedgePromise = new Promise<AICallResult>((resolve, reject) => {
     const timer = setTimeout(async () => {
@@ -700,7 +883,7 @@ async function hedgedCall(
         // Acquire when the hedge actually starts, not during its delay. Denial
         // rejects only this branch; Promise.any still waits for the primary.
         const opts = attemptOptsFor(hedgeLabel, callOpts, maxTimeoutMs);
-        const lease = await acquireInFlight(hedgeLabel.model, opts.timeout);
+        const lease = await acquireInFlight(hedgeLabel, opts.timeout);
         if (!lease) {
           incrCounter('llm_inflight_cap_skipped_total', { label: hedgeLabel.name, model: hedgeLabel.model });
           reject(new AIError('Hedge skipped (in-flight cap)', hedgeLabel.name, hedgeLabel.model, 'AI_HEDGE_FAILED'));
@@ -712,9 +895,9 @@ async function hedgedCall(
           return;
         }
         hedgeStarted = true;
+        incrCounter('llm_hedge_started_total', { usage });
         onHedgeStarted();
         attempt(hedgeLabel, lease, 'hedge').then((r) => {
-          void cooldown.recordSuccess(hedgeLabel.model);
           if (isCallerAbort(callOpts.signal)) accountFulfilled(null);
           throwIfCallerAborted(callOpts.signal, hedgeLabel.name, hedgeLabel.model);
           return r;
@@ -730,13 +913,12 @@ async function hedgedCall(
           // + hedge 输家 timeout(无辜)双杀,把熔断退避刷到 405s+,冻死 summarize 链,
           // deep-reflection 12 群全灭。settledWinner 非空说明已有赢家,hedge 是被掐掉的。
           if (settledWinner === null || settledWinner === 'hedge') {
-            if (err instanceof AIError && err.code === 'AI_RATE_LIMIT') void cooldown.setCooldown(hedgeLabel.model);
-            const errCode = err instanceof AIError ? err.code : 'AI_UNKNOWN';
-            void cooldown.recordFailure(hedgeLabel.model, errCode).then((tripped) => {
-              if (tripped) logger.warn({ label: hedgeLabel.name, model: hedgeLabel.model, errCode }, 'Circuit breaker tripped (hedge backup)');
-            });
+            void onAttemptFailure(err, hedgeLabel.name, hedgeLabel)
+              .catch(() => {})
+              .finally(() => reject(toError(err)));
+          } else {
+            reject(toError(err));
           }
-          reject(toError(err));
         });
       } catch (err) {
         reject(toError(err));
@@ -770,11 +952,14 @@ async function hedgedCall(
       abortLosers(winner);
       // 赢家成功 → 只重置赢家自己的熔断失败计数
       // (primary 失败但 hedge 赢时，primary 的计数不应被重置 —— 否则永远不熔断)
-      if (r.label === primaryLabel.name) void cooldown.recordSuccess(primaryLabel.model);
-      if (r.label === hedgeLabel.name) void cooldown.recordSuccess(hedgeLabel.model);
+      void recordProviderSuccess(cooldown, winner === 'primary' ? primaryLabel.model : hedgeLabel.model);
       throwIfCallerAborted(callOpts.signal, r.label, r.model);
       accountFulfilled(winner);
       if (hedgeStarted) {
+        incrCounter('llm_hedge_winner_total', {
+          usage,
+          winner: r.label === primaryLabel.name ? 'primary' : 'hedge',
+        });
         logger.info(
           { winner: r.label, primary: primaryLabel.name, hedge: hedgeLabel.name },
           'Hedge raced; loser aborted',

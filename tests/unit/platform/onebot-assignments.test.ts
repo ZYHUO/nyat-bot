@@ -105,10 +105,8 @@ describe('owner assignment preview and verified destination', () => {
     expect(count()).toBe(0);
   });
 
-  it('checks activation and rollout without granting Meta scope changes', async () => {
-    fixtures.env.META_SUBAGENT_CHAT_IDS = [-100123];
-    expect(await previewOneBotAssignment(ownerChatId, once)).toMatchObject({ status: 'denied', reason: 'activation:chat_outside_scope' });
-    fixtures.env.META_SUBAGENT_CHAT_IDS = []; fixtures.env.CODEACT_ISOLATION_ENABLED = false;
+  it('checks activation without granting Meta scope changes', async () => {
+    fixtures.env.CODEACT_ISOLATION_ENABLED = false;
     expect(await previewOneBotAssignment(ownerChatId, once)).toMatchObject({ status: 'denied', reason: 'activation:isolation_disabled' });
     fixtures.env.QQ_ASSIGNMENTS_ENABLED = false;
     expect((await tryHandleOneBotAssignmentCommand(command())).reply).toContain('当前未启用');

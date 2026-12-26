@@ -335,7 +335,7 @@ describe('Context Retriever', () => {
       envValues['MEMORY_CROSS_CONTEXT_ENABLED'] = true;
       envValues['MEMORY_VISIBILITY_ENABLED'] = true;
       mockGetRecent.mockResolvedValue([makeMsg({ messageId: 1 })]);
-      await retrieveContext(1, makeMsg({ messageId: 3, uid: -1003950122280, textContent: 'x' }), 9999, { mode: 'direct' } as never);
+      await retrieveContext(1, makeMsg({ messageId: 3, uid: -1001000000020, textContent: 'x' }), 9999, { mode: 'direct' } as never);
       expect(mockSearchMemoryByUser).not.toHaveBeenCalled();
     });
 

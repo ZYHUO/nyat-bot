@@ -12,6 +12,7 @@
 
 import { getRedis } from '../db/redis.js';
 import { logger } from '../shared/logger.js';
+import { logTextMeta } from '../shared/log-text.js';
 
 const KEY_PREFIX = 'xxb:scratch:';
 const TTL_SEC = 30 * 60;
@@ -82,7 +83,7 @@ export async function setScratch(chatId: number, text: string): Promise<void> {
     const trimmed = items.slice(-MAX_ITEMS);
     await redis.set(key(chatId), JSON.stringify(trimmed), 'EX', TTL_SEC);
     memCache.set(chatId, trimmed);
-    logger.debug({ chatId, text: t }, 'scratch set');
+    logger.debug({ chatId, ...logTextMeta(t, 80) }, 'scratch set');
   } catch (err) {
     logger.debug({ err, chatId }, 'setScratch failed (non-fatal)');
   }

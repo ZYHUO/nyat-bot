@@ -93,27 +93,27 @@ beforeEach(() => {
 
 describe('resolveChannelChatId —— 频道成为目标的总闸', () => {
   it('configured destination identity remains available while disabled for group-path exclusion', () => {
-    config.DREAM_JOURNAL_CHAT_ID = 3954993432;
+    config.DREAM_JOURNAL_CHAT_ID = 1234567890;
     config.CHANNEL_CHAT_ENABLED = false;
-    expect(resolveConfiguredChannelChatId()).toBe(-1003954993432);
+    expect(resolveConfiguredChannelChatId()).toBe(-1001234567890);
   });
 
   it('开关关闭时永远为 null（配了频道 id 也不行）', () => {
-    config.DREAM_JOURNAL_CHAT_ID = 3954993432;
+    config.DREAM_JOURNAL_CHAT_ID = 1234567890;
     config.CHANNEL_CHAT_ENABLED = false;
     expect(resolveChannelChatId()).toBeNull();
   });
 
   it('开启 + 正数 id 规范化为 -100 频道 id', () => {
     config.CHANNEL_CHAT_ENABLED = true;
-    config.DREAM_JOURNAL_CHAT_ID = 3954993432;
-    expect(resolveChannelChatId()).toBe(-1003954993432);
+    config.DREAM_JOURNAL_CHAT_ID = 1234567890;
+    expect(resolveChannelChatId()).toBe(-1001234567890);
   });
 
   it('开启 + 已是负数 id 原样通过', () => {
     config.CHANNEL_CHAT_ENABLED = true;
-    config.DREAM_JOURNAL_CHAT_ID = -1003954993432;
-    expect(resolveChannelChatId()).toBe(-1003954993432);
+    config.DREAM_JOURNAL_CHAT_ID = -1001234567890;
+    expect(resolveChannelChatId()).toBe(-1001234567890);
   });
 
   it('开启但没配日记频道（0）时为 null', () => {
@@ -123,21 +123,21 @@ describe('resolveChannelChatId —— 频道成为目标的总闸', () => {
   });
 
   it('resolves configured destination type independently of channel enablement', async () => {
-    config.DREAM_JOURNAL_CHAT_ID = 3954993432;
+    config.DREAM_JOURNAL_CHAT_ID = 1234567890;
     config.CHANNEL_CHAT_ENABLED = false;
     getChat.mockResolvedValueOnce({ type: 'channel' });
-    await expect(resolveConfiguredDestination()).resolves.toEqual({ id: -1003954993432, kind: 'channel' });
+    await expect(resolveConfiguredDestination()).resolves.toEqual({ id: -1001234567890, kind: 'channel' });
     getChat.mockResolvedValueOnce({ type: 'supergroup' });
-    await expect(resolveConfiguredDestination()).resolves.toEqual({ id: -1003954993432, kind: 'group' });
+    await expect(resolveConfiguredDestination()).resolves.toEqual({ id: -1001234567890, kind: 'group' });
     getChat.mockRejectedValueOnce(new Error('chat unavailable'));
-    await expect(resolveConfiguredDestination()).resolves.toEqual({ id: -1003954993432, kind: 'unknown' });
+    await expect(resolveConfiguredDestination()).resolves.toEqual({ id: -1001234567890, kind: 'unknown' });
   });
 
   it('verifies that the configured destination is actually a Telegram channel', async () => {
     config.CHANNEL_CHAT_ENABLED = true;
-    config.DREAM_JOURNAL_CHAT_ID = 3954993432;
+    config.DREAM_JOURNAL_CHAT_ID = 1234567890;
     getChat.mockResolvedValueOnce({ type: 'channel' });
-    await expect(resolveVerifiedChannelChatId()).resolves.toBe(-1003954993432);
+    await expect(resolveVerifiedChannelChatId()).resolves.toBe(-1001234567890);
     getChat.mockResolvedValueOnce({ type: 'group' });
     await expect(resolveVerifiedChannelChatId()).resolves.toBeNull();
     getChat.mockRejectedValueOnce(new Error('chat unavailable'));
@@ -145,8 +145,8 @@ describe('resolveChannelChatId —— 频道成为目标的总闸', () => {
   });
 
   it('normalize 与日记发布同口径', () => {
-    expect(normalizeChannelChatId(3954993432)).toBe(-1003954993432);
-    expect(normalizeChannelChatId(-1003954993432)).toBe(-1003954993432);
+    expect(normalizeChannelChatId(1234567890)).toBe(-1001234567890);
+    expect(normalizeChannelChatId(-1001234567890)).toBe(-1001234567890);
     expect(normalizeChannelChatId(0)).toBe(0);
   });
 });

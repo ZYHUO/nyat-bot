@@ -1,32 +1,9 @@
 import type { Redis } from 'ioredis';
 import { getLabels, getUsage } from '../ai/labels.js';
-import type { AILabel, AIUsage } from '../ai/types.js';
 import { getUsageRouting } from '../env.js';
 import { logger } from '../shared/logger.js';
-import { AIConfigError } from '../shared/errors.js';
 
 const OVERRIDE_KEY = 'xxb:admin:model_routing:override';
-
-interface RuntimeProviderOverride {
-  endpoint: string;
-  model: string;
-  api_key?: string;
-  api_format?: 'openai' | 'claude';
-  stream?: boolean;
-}
-
-interface RuntimeUsageOverride {
-  label: string;
-  backups?: string[];
-  timeout?: number;
-  maxTokens?: number;
-  temperature?: number;
-}
-
-export interface RuntimeRoutingOverride {
-  providers?: Record<string, RuntimeProviderOverride>;
-  usage?: Record<string, RuntimeUsageOverride>;
-}
 
 export interface RuntimeOverride {
   sticker_policy?: {
@@ -49,28 +26,6 @@ export interface RuntimeOverride {
     /** 强制起床/快去睡 —— 只改门的输入,不改 date-seeded 作息表 */
     force?: 'awake' | 'asleep';
   };
-  humanizer?: {
-    typo_enabled?: boolean;
-    typo_rate?: number;
-    typo_correction_rate?: number;
-    read_delay_enabled?: boolean;
-    read_delay_base?: number;
-    ack_prefix_enabled?: boolean;
-    delete_resend_enabled?: boolean;
-    delete_resend_rate?: number;
-    jitter_enabled?: boolean;
-    jitter_factor?: number;
-    emoji_reply_enabled?: boolean;
-    emoji_reply_rate?: number;
-    emoji_reply_max_length?: number;
-    thinking_interjection_enabled?: boolean;
-    thinking_interjection_rate?: number;
-    thinking_interjection_min_total_length?: number;
-    thinking_interjection_min_segments?: number;
-    afterthought_edit_enabled?: boolean;
-    afterthought_edit_rate?: number;
-    afterthought_edit_delay?: number;
-  };
 }
 
 export async function loadOverride(redis: Redis, strict = false): Promise<RuntimeOverride | null> {
@@ -78,12 +33,11 @@ export async function loadOverride(redis: Redis, strict = false): Promise<Runtim
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    // Only extract sticker_policy and reply_quote, ignore legacy providers/usage
+    // Keep only host-owned presentation/sleep controls; model routing is env-only.
     const result: RuntimeOverride = {};
     if (parsed['sticker_policy']) result.sticker_policy = parsed['sticker_policy'] as RuntimeOverride['sticker_policy'];
     if (parsed['reply_quote'] !== undefined) result.reply_quote = parsed['reply_quote'] as boolean;
     if (parsed['reply_segmentation']) result.reply_segmentation = parsed['reply_segmentation'] as RuntimeOverride['reply_segmentation'];
-    if (parsed['humanizer']) result.humanizer = parsed['humanizer'] as RuntimeOverride['humanizer'];
     if (parsed['sleep_schedule']) result.sleep_schedule = parsed['sleep_schedule'] as RuntimeOverride['sleep_schedule'];
     return result;
   } catch (err) {
@@ -106,64 +60,6 @@ export async function loadOverrideCached(redis: Redis): Promise<RuntimeOverride 
 
 export async function saveOverride(redis: Redis, override: RuntimeOverride): Promise<void> {
   await redis.set(OVERRIDE_KEY, JSON.stringify(override));
-}
-
-export function buildProviderCatalog(override: RuntimeRoutingOverride | null): Record<string, Record<string, unknown>> {
-  const catalog = Object.fromEntries(
-    Array.from(getLabels().entries()).map(([name, label]) => [
-      name,
-      {
-        endpoint: label.endpoint,
-        model: label.model,
-        api_keys: label.apiKeys,
-        api_format: label.apiFormat,
-        stream: label.stream,
-      },
-    ]),
-  ) as Record<string, Record<string, unknown>>;
-
-  for (const [name, provider] of Object.entries(override?.providers ?? {})) {
-    catalog[name] = {
-      endpoint: provider.endpoint,
-      model: provider.model,
-      api_keys: provider.api_key ? [provider.api_key] : [],
-      api_format: provider.api_format,
-      stream: provider.stream,
-    };
-  }
-
-  return catalog;
-}
-
-export function resolveUsageForRuntime(name: string, override: RuntimeRoutingOverride | null): AIUsage {
-  const usage = override?.usage?.[name];
-  if (!usage) return getUsage(name);
-  return {
-    label: usage.label,
-    backups: usage.backups ?? [],
-    timeout: usage.timeout ?? 60_000,
-    maxTokens: usage.maxTokens,
-    temperature: usage.temperature,
-  };
-}
-
-export function resolveLabelForRuntime(name: string, override: RuntimeRoutingOverride | null): AILabel {
-  const builtin = getLabels().get(name);
-  if (builtin) return builtin;
-
-  const provider = override?.providers?.[name];
-  if (!provider) {
-    throw new AIConfigError(`AI label not found: ${name}`);
-  }
-
-  return {
-    name,
-    endpoint: provider.endpoint,
-    apiKeys: provider.api_key ? [provider.api_key] : [],
-    model: provider.model,
-    apiFormat: provider.api_format,
-    stream: provider.stream,
-  };
 }
 
 export function buildModelRoutingAdminView(): Record<string, unknown> {

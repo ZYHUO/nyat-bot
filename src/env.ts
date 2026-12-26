@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import 'dotenv/config';
+import { AIConfigError } from './shared/errors.js';
 
 // booleanFromEnv 已移到 ./env-sections/_shared.ts（12 个段文件共用一份）。
 
@@ -102,15 +103,97 @@ export interface EnvUsage {
 let _providers: Map<string, EnvProvider> | undefined;
 let _usages: Map<string, EnvUsage> | undefined;
 
-function readBool(value: string | undefined): boolean | undefined {
+const TRUE_STRINGS = new Set(['true', '1', 'yes', 'on']);
+const FALSE_STRINGS = new Set(['false', '0', 'no', 'off']);
+
+/** 与 env-sections/_shared.ts 的 booleanFromEnv 同一套布尔口径；非法值直接拒绝。 */
+function readBool(value: string | undefined, key: string): boolean | undefined {
   if (value === undefined) return undefined;
-  return value === 'true';
+  const normalized = value.trim().toLowerCase();
+  if (normalized === '') return undefined;
+  if (TRUE_STRINGS.has(normalized)) return true;
+  if (FALSE_STRINGS.has(normalized)) return false;
+  throw new AIConfigError(`${key}: invalid boolean "${value}" (expected true/false/1/0/yes/no/on/off)`);
 }
 
-function readNumber(value: string | undefined): number | undefined {
-  if (value === undefined || value.trim() === '') return undefined;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : undefined;
+/** 严格正整数：拒绝 123abc、负数、0、小数与科学计数法。 */
+function readPositiveInt(value: string | undefined, key: string): number | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (trimmed === '') return undefined;
+  if (!/^\d+$/.test(trimmed)) {
+    throw new AIConfigError(`${key}: expected a positive integer, got "${value}"`);
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new AIConfigError(`${key}: expected a positive integer, got "${value}"`);
+  }
+  return parsed;
+}
+
+/** 严格非负有限数：拒绝 123abc、负值、Infinity/NaN。 */
+function readNumber(value: string | undefined, key: string): number | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (trimmed === '') return undefined;
+  if (!/^-?(?:\d+\.?\d*|\.\d+)$/.test(trimmed)) {
+    throw new AIConfigError(`${key}: expected a finite number, got "${value}"`);
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    throw new AIConfigError(`${key}: expected a non-negative finite number, got "${value}"`);
+  }
+  return parsed;
+}
+
+function readTemperature(value: string | undefined, key: string, allowOmit: true): number | 'omit' | undefined;
+function readTemperature(value: string | undefined, key: string, allowOmit?: false): number | undefined;
+function readTemperature(
+  value: string | undefined,
+  key: string,
+  allowOmit = false,
+): number | 'omit' | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (trimmed === '') return undefined;
+  if (trimmed.toLowerCase() === 'omit') {
+    if (allowOmit) return 'omit';
+    throw new AIConfigError(`${key}: "omit" is only valid for AI_PROVIDER_* temperature`);
+  }
+  return readNumber(trimmed, key);
+}
+
+const API_FORMATS = new Set(['openai', 'claude']);
+function readApiFormat(value: string | undefined, key: string): 'openai' | 'claude' | undefined {
+  if (value === undefined) return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === '') return undefined;
+  if (!API_FORMATS.has(normalized)) {
+    throw new AIConfigError(`${key}: invalid format "${value}" (expected openai|claude)`);
+  }
+  return normalized as 'openai' | 'claude';
+}
+
+const REASONING_LEVELS = new Set(['none', 'low', 'medium', 'high']);
+function readReasoning(value: string | undefined, key: string): 'none' | 'low' | 'medium' | 'high' | undefined {
+  if (value === undefined) return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === '') return undefined;
+  if (!REASONING_LEVELS.has(normalized)) {
+    throw new AIConfigError(`${key}: invalid reasoning "${value}" (expected none|low|medium|high)`);
+  }
+  return normalized as 'none' | 'low' | 'medium' | 'high';
+}
+
+const PROVIDER_TIERS = new Set(['high', 'medium', 'low']);
+function readTier(value: string | undefined, key: string): 'high' | 'medium' | 'low' | undefined {
+  if (value === undefined) return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === '') return undefined;
+  if (!PROVIDER_TIERS.has(normalized)) {
+    throw new AIConfigError(`${key}: invalid tier "${value}" (expected high|medium|low)`);
+  }
+  return normalized as 'high' | 'medium' | 'low';
 }
 
 function addProviderIfMissing(
@@ -294,39 +377,35 @@ export function getProviders(): Map<string, EnvProvider> {
     groups.get(name)![matchedField] = value;
   }
 
-  _providers = new Map();
+  const providers = new Map<string, EnvProvider>();
   for (const [name, fields] of Array.from(groups.entries())) {
     if (!fields['ENDPOINT'] || !fields['MODEL']) continue;
-    _providers.set(name, {
+    const prefix = `AI_PROVIDER_${name.toUpperCase()}`;
+    providers.set(name, {
       name,
       endpoint: fields['ENDPOINT'],
       apiKey: fields['KEY'] ?? '',
       model: fields['MODEL'],
-      apiFormat: fields['FORMAT'] === 'claude' ? 'claude' : undefined,
-      stream: readBool(fields['STREAM']),
-      reasoningEffort: fields['REASONING'] as 'none' | 'low' | 'medium' | 'high' | undefined,
-      disableThinking: fields['THINKING'] === 'disabled',
-      insecureTLS: readBool(fields['INSECURE']),
-      forceRaw: readBool(fields['RAW']),
-      timeout: (() => { const n = fields['TIMEOUT'] ? parseInt(fields['TIMEOUT'], 10) : NaN; return Number.isFinite(n) && n > 0 ? n : undefined; })(),
-      maxTokens: (() => { const n = fields['MAX_TOKENS'] ? parseInt(fields['MAX_TOKENS'], 10) : NaN; return Number.isFinite(n) && n > 0 ? n : undefined; })(),
+      apiFormat: readApiFormat(fields['FORMAT'], `${prefix}_FORMAT`),
+      stream: readBool(fields['STREAM'], `${prefix}_STREAM`),
+      reasoningEffort: readReasoning(fields['REASONING'], `${prefix}_REASONING`),
+      disableThinking: fields['THINKING']?.trim().toLowerCase() === 'disabled',
+      insecureTLS: readBool(fields['INSECURE'], `${prefix}_INSECURE`),
+      forceRaw: readBool(fields['RAW'], `${prefix}_RAW`),
+      timeout: readPositiveInt(fields['TIMEOUT'], `${prefix}_TIMEOUT`),
+      maxTokens: readPositiveInt(fields['MAX_TOKENS'], `${prefix}_MAX_TOKENS`),
       // round 12（新 goal）：支持字面量 `omit` —— 这个 label 不要传 temperature 字段。
       // dshkimi 实测：传 1 → 同 prompt 6 次翻 1 次；不传 → 6/6 一致。
       // 详见 AILabel.temperature 的注释。
-      temperature: (() => {
-        const raw = fields['TEMPERATURE'];
-        if (!raw) return undefined;
-        if (raw.trim().toLowerCase() === 'omit') return 'omit' as const;
-        const n = parseFloat(raw);
-        return Number.isFinite(n) ? n : undefined;
-      })(),
-      vision: readBool(fields['VISION']),
-      video: readBool(fields['VIDEO']),
-      tier: (fields['TIER'] === 'high' || fields['TIER'] === 'low') ? fields['TIER'] : (fields['TIER'] === 'medium' ? 'medium' : undefined),
+      temperature: readTemperature(fields['TEMPERATURE'], `${prefix}_TEMPERATURE`, true),
+      vision: readBool(fields['VISION'], `${prefix}_VISION`),
+      video: readBool(fields['VIDEO'], `${prefix}_VIDEO`),
+      tier: readTier(fields['TIER'], `${prefix}_TIER`),
     });
   }
 
-  buildLegacyProviders(source, _providers);
+  buildLegacyProviders(source, providers);
+  _providers = providers;
   return _providers;
 }
 
@@ -360,24 +439,26 @@ export function getUsageRouting(): Map<string, EnvUsage> {
     groups.get(name)![matchedField] = value;
   }
 
-  _usages = new Map();
+  const usages = new Map<string, EnvUsage>();
   for (const [name, fields] of Array.from(groups.entries())) {
     if (!fields['LABEL']) continue;
-    _usages.set(name, {
+    const prefix = `AI_USAGE_${name.toUpperCase()}`;
+    usages.set(name, {
       label: fields['LABEL'].toLowerCase(),
       backups: fields['BACKUPS']
         ? fields['BACKUPS'].split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
         : [],
-      timeout: readNumber(fields['TIMEOUT']),
-      maxTokens: readNumber(fields['MAX_TOKENS']),
-      temperature: readNumber(fields['TEMPERATURE']),
+      timeout: readPositiveInt(fields['TIMEOUT'], `${prefix}_TIMEOUT`),
+      maxTokens: readPositiveInt(fields['MAX_TOKENS'], `${prefix}_MAX_TOKENS`),
+      temperature: readTemperature(fields['TEMPERATURE'], `${prefix}_TEMPERATURE`),
       jsonMode: fields['JSON_MODE'] !== undefined
-        ? /^(1|true|yes|on)$/i.test(fields['JSON_MODE'])
+        ? readBool(fields['JSON_MODE'], `${prefix}_JSON_MODE`)
         : undefined,
     });
   }
 
-  buildLegacyUsageRouting(source, _usages);
+  buildLegacyUsageRouting(source, usages);
+  _usages = usages;
   return _usages;
 }
 

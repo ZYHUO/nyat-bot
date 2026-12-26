@@ -20,7 +20,7 @@ vi.mock('../../../src/env.js', () => ({ env: () => state.env }));
 vi.mock('../../../src/shared/logger.js', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
-vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn() }));
+vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn(), observeHistogram: vi.fn() }));
 vi.mock('@qdrant/js-client-rest', () => ({
   QdrantClient: class {
     getCollections = async () => ({ collections: [{ name: 'privacy-test' }] });

@@ -17,25 +17,13 @@ import { z } from 'zod';
 import { booleanFromEnv } from './_shared.js';
 
 export const metaSection = {
-  // ── Meta + Subagent (CyberGroupmate-shaped orchestration inside nyatbot) ──
-  // 默认关。开启后灰名单群走 Attention→Meta→dispatch→CodeAct Subagent→callback,
-  // 不再走 BullMQ message/turn-actor 直通(避免双回复)。详见 docs/meta-subagent/。
-  META_SUBAGENT_ENABLED: booleanFromEnv.default(false),
+  // ── Meta + Subagent (sole chat runtime) ──
   // Host-owned sender/thread lanes and fixed draft revisions; opt-in rollout.
   META_PENDING_INTENT_ENABLED: booleanFromEnv.default(false),
   // Separate background checking from evidence-gated publication; explicit rollout.
   BACKGROUND_PUBLICATION_ENABLED: booleanFromEnv.default(false),
-  // 灰度 chatId 列表(逗号分隔)。空 = META_SUBAGENT_ENABLED 时对所有 chat 生效。
-  META_SUBAGENT_CHAT_IDS: z
-    .string()
-    .default('')
-    .transform((s) => {
-      const t = s.trim();
-      if (!t) return [] as number[];
-      return t.split(',').map((x) => Number(x.trim())).filter((n) => !Number.isNaN(n) && n !== 0);
-    }),
   // Fixed rollout epoch; tasks/attention/callbacks created before it stay held.
-  // 0 fails closed when Meta is enabled; each restoration must set its activation time.
+  // 0 fails closed; each restoration must set its activation time.
   META_ACTIVATED_AT_SEC: z.coerce.number().int().nonnegative().max(8_640_000_000).default(0),
   // Meta tick 间隔(ms)。对齐 CGM Attention flush 窗口量级。
   META_TICK_MS: z.coerce.number().int().positive().default(5000),
@@ -52,27 +40,16 @@ export const metaSection = {
   // 开启短窗时，持续连发也最多等这么久（从第一条未处理消息计），不延长忙任务重排。
   META_DIRECT_COALESCE_MAX_MS: z.coerce.number().int().positive().max(30_000).default(2000),
   /**
-   * Heart 插话不应期(ms)：bot 刚回过 / CodeAct 占用时，被动消息不再 elevate、也不再 auto-dispatch heart:。
-   * 防群里同一话题连珠炮（三连赖账）。L0/@/回 bot 不受影响。0 = 关闭。默认 45s。
+   * 被动消息不应期(ms)：bot 刚回过 / CodeAct 占用时，被动消息不再进入 Attention。
+   * 防群里同一话题连珠炮。L0/@/回 bot 不受影响。0 = 关闭。默认 45s。
    */
-  META_HEART_REFRACTORY_MS: z.coerce.number().int().nonnegative().default(45_000),
+  META_PASSIVE_REFRACTORY_MS: z.coerce.number().int().nonnegative().default(45_000),
   /** QQ 群被动接话的独立不应期(ms)。0 = 继承通用配置；不影响 Telegram 或直接追问。 */
-  META_QQ_HEART_REFRACTORY_MS: z.coerce.number().int().nonnegative().default(0),
-  /** QQ 群在 Heart 判断前合并输入；0 关闭。独立于 Telegram 的 Attention 窗口。 */
-  META_QQ_GROUP_COALESCE_MS: z.coerce.number().int().nonnegative().max(30_000).default(0),
-  META_QQ_GROUP_COALESCE_MAX_MS: z.coerce.number().int().positive().max(30_000).default(4000),
-  // Passive Telegram Heart decisions only. An empty rollout list and a zero quiet window both disable batching.
-  META_TG_GROUP_COALESCE_CHAT_IDS: z.string().default('').transform(value =>
-    value.trim() ? value.split(',').map(id => Number(id.trim())) : []
-  ).pipe(z.array(z.number().int().safe().negative())),
-  META_TG_GROUP_COALESCE_MS: z.coerce.number().int().nonnegative().max(30_000).default(0),
-  META_TG_GROUP_COALESCE_MAX_MS: z.coerce.number().int().positive().max(30_000).default(2400),
-  /** QQ 群定向招呼也让 Heart 选择文字/表情/等待；命令与私聊保持原入口。 */
-  META_QQ_MENTION_HEART_ENABLED: booleanFromEnv.default(false),
+  META_QQ_PASSIVE_REFRACTORY_MS: z.coerce.number().int().nonnegative().default(0),
   /**
    * Meta 路径 defer 延迟重评：canDefer=true 传给 runTimingGate，让冷却/talk-value
    * 短路层产出 deferOnly 决策，再由 scheduleMetaDeferReeval 排 Redis ZSET 延迟重评，
-   * 而非永久丢弃。需 TIMING_GATE_ENABLED + META_SUBAGENT_ENABLED 同开。默认关。
+   * 而非永久丢弃。需 TIMING_GATE_ENABLED 同开。默认关。
    */
   META_DEFER_ENABLED: booleanFromEnv.default(false),
   /**
@@ -92,6 +69,18 @@ export const metaSection = {
    * 需 TIMING_GATE_ENABLED 同开；建议配合 META_DEFER_ENABLED。默认关。
    */
   META_DISPATCH_GATE_ENABLED: booleanFromEnv.default(false),
+  // Timing Gate 只在 dispatch 前裁决一次；开启后 ingress/wait 重放不再抢先否决。默认关，保留旧灰度路径。
+  META_TIMING_DECISION_OWNER_ENABLED: booleanFromEnv.default(false),
+  // 跨聊天 Meta session 有界并发；同聊天仍由进程内队列严格串行。默认关。
+  META_SESSION_CONCURRENCY_ENABLED: booleanFromEnv.default(false),
+  // 并发上限默认 2，避免模型/Redis 突发压力；仅在并发开关开启时读取。
+  META_SESSION_CONCURRENCY: z.coerce.number().int().positive().max(32).default(2),
+  // Busy 重排使用一次 MGET 和一次 Redis pipeline；最终 flush 仍复核 answered。默认关。
+  META_BUSY_REQUEUE_BATCH_ENABLED: booleanFromEnv.default(false),
+  // 被动消息使用固定 quiet window，并从第一条等待起设置硬上限。默认关。
+  META_PASSIVE_COALESCE_BOUNDED_ENABLED: booleanFromEnv.default(false),
+  // 被动消息最大等待上限；持续流不能靠最后一条消息无限延期。默认 4 秒。
+  META_PASSIVE_COALESCE_MAX_MS: z.coerce.number().int().positive().max(30_000).default(4000),
   /**
    * 承诺闭环（promise loop）：说出口的承诺必须落地——
    * ① telegram.sendToChat 跨群送达（仅主人 DM 任务，限 2 次/任务）；
@@ -154,11 +143,30 @@ export const metaSection = {
   ARTIST_USAGE: z.string().default('reply'),
   // （CODEACT_MAX_TURNS 2026-09-21 删除：全仓库（src/scripts/packages/tests，含 .sh）无一处读取。每段轮数上限是 executor.ts 里写死的 30，不是这个 8）
   CODEACT_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
+  // S03：CodeAct 任务 deadline 总开关。默认 OFF：先灰度验证首条 ACK / 单轮 / 总预算
+  // 不会误伤长任务（尤其是 AGENT_LOOP_ENABLED 的分段任务）。
+  CODEACT_DEADLINE_ENABLED: booleanFromEnv.default(false),
+  // 首条 ACK 预期上限(ms)：超时只注入一次提醒并打点，不强制中断聊天。
+  CODEACT_FIRST_ACK_DEADLINE_MS: z.coerce.number().int().positive().max(300_000).default(15_000),
+  // 单轮 LLM 调用预算(ms)：传给 callWithFallback 的总 deadline（S06）。
+  CODEACT_TURN_DEADLINE_MS: z.coerce.number().int().positive().max(300_000).default(30_000),
+  // 任务总 deadline(ms)：封顶单轮与 guest 代码执行，到点可观测降级。
+  CODEACT_TASK_DEADLINE_MS: z.coerce.number().int().positive().max(3_600_000).default(180_000),
+  // 任务总 deadline 到点后是否允许把已有进度存 checkpoint 再续跑；默认 OFF。
+  CODEACT_TIMEOUT_RECOVERY_ENABLED: booleanFromEnv.default(false),
+  // 单个任务因总 deadline 续跑的最多次数；0 = 不允许续跑。默认 1。
+  CODEACT_TIMEOUT_RECOVERY_MAX: z.coerce.number().int().nonnegative().max(10).default(1),
   // Generated JavaScript never falls back to execution in the bot process.
   CODEACT_ISOLATION_ENABLED: booleanFromEnv.default(false),
   CODEACT_ISOLATION_BWRAP_PATH: z.string().default('/usr/bin/bwrap'),
   // Exact comma-separated ELF library paths for the private Node runtime.
   CODEACT_ISOLATION_RUNTIME_FILES: z.string().default(''),
+  // S02：有界 CodeAct guest 池。默认 OFF：保持单 guest FIFO 行为不变；
+  // 开启后最多 CODEACT_GUEST_POOL_SIZE 个隔离 guest 并发，等待队列上限
+  // CODEACT_GUEST_POOL_MAX_WAITING，teardown 未确认时整池 fail-closed。
+  CODEACT_GUEST_POOL_ENABLED: booleanFromEnv.default(false),
+  CODEACT_GUEST_POOL_SIZE: z.coerce.number().int().positive().max(8).default(2),
+  CODEACT_GUEST_POOL_MAX_WAITING: z.coerce.number().int().nonnegative().max(128).default(16),
   // CodeAct BullMQ / local pump 全局并发；同 chat 仍串行（Redis active lock）。
   CODEACT_CONCURRENCY: z.coerce.number().int().positive().default(4),
   // 长时间 Agent 循环：分段续跑 + checkpoint + 上下文压缩。默认关，灰度开。
@@ -195,7 +203,6 @@ export const metaSection = {
   //   "回复形态与安全分段"这一整个特性既没接也没实现，五个旗标全是无人读的摆设，
   //   其中两个还默认 true——看着像在跑。要做就当真功能做，别翻旧开关。）
   REPLY_LONG_TEXT_SAFE_SPLIT_ENABLED: booleanFromEnv.default(true),
-  REPLY_HUMANIZER_SAFE_MODE: booleanFromEnv.default(true),
 
   // 单个任务最多跑几段（每段 CODEACT_MAX_TURNS 轮）。超限强制诚实收尾。
   AGENT_MAX_SEGMENTS: z.coerce.number().int().positive().default(10),

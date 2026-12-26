@@ -11,23 +11,19 @@
 //
 // 加这一段的旗标：直接在这里加，记得配一句"为什么默认这个值"的注释。
 // 默认 ON 的旗标会被 tests/unit/env/no-dead-switches.test.ts 要求有读者。
+// Core v2 主循环及其私有 CORE_BELIEF_VIEW / CORE_PERMISSION_GATE /
+// CORE_BLACKBOARD_OBSERVATIONS / CORE_V2 开关已退役；belief/drives/skills
+// 等共享模块继续由现有生产入口使用，不要再加回 loop 专用开关。
 // ────────────────────────────────────────
 
 import { z } from 'zod';
 import { booleanFromEnv } from './_shared.js';
 
 export const coreSection = {
-  // ── Core v2 Phase 0: Belief View + 黑板 ACL + L2 permission gate ──
-  // 全部默认 OFF。Phase 0 是纯地基（新表+纯函数），不接任何主路径，
-  // 开了也只影响 eval harness 和未来的 graylist 群。
-  CORE_BELIEF_VIEW_ENABLED: booleanFromEnv.default(false),
+  // ── Core 黑板 ──
+  // cognitive-workspace 与 Agency intent adapter 仍读取黑板，保留存储总闸。
   CORE_BLACKBOARD_ENABLED: booleanFromEnv.default(false),
-  // L0 每消息留痕（core_blackboard kind='observation'）。
-  // 2026-09-18 起默认 OFF：该 kind 没有任何读取方（`visibleToL1` 从未被调用），
-  // 开着只会让 core_blackboard 累积无人消费的行。等真正的读取方落地再开。
-  CORE_BLACKBOARD_OBSERVATIONS_ENABLED: booleanFromEnv.default(false),
-  CORE_PERMISSION_GATE_ENABLED: booleanFromEnv.default(false),
-  // Host-owned Agency rollout mode. The default keeps Core proposals observable
+  // Host-owned Agency rollout mode. The default keeps Agency runs observable
   // without allowing them to dispatch adapters or create external side effects.
   AGENCY_RUNTIME_MODE: z.enum(['shadow', 'advisory', 'canary', 'authority']).default('shadow'),
   AGENCY_CANARY_CHAT_IDS: z
@@ -53,9 +49,6 @@ export const coreSection = {
   // Explicit authority-only wait/timing binding. Authority failures never
   // fall back to direct transitionToWait; keep the rollout opt-in.
   AGENCY_WAIT_TRANSPORT_ENABLED: booleanFromEnv.default(false),
-  // Record successful legacy Reply deliveries as observed Agency outcomes.
-  // This never dispatches or sends; keep it opt-in until the ledger is sized.
-  AGENCY_LEGACY_REPLY_OBSERVATION_ENABLED: booleanFromEnv.default(false),
   // Durable perception/event log. Disable only for emergency rollback; callers
   // remain fail-soft when the migration is not present yet.
   COGNITIVE_EVENTS_ENABLED: booleanFromEnv.default(true),
@@ -118,6 +111,50 @@ export const coreSection = {
         .map((x) => Number(x.trim()))
         .filter((n) => Number.isSafeInteger(n) && n !== 0);
     }),
+  // Unified cognitive receipts (AGI capability 1). Shadow-writes terminal
+  // action/delivery/silence receipts keyed by one root correlation. Default OFF;
+  // empty chat list = all chats once explicitly enabled.
+  COGNITIVE_RECEIPTS_ENABLED: booleanFromEnv.default(false),
+  COGNITIVE_RECEIPTS_CHAT_IDS: z
+    .string()
+    .default('')
+    .transform((s) => {
+      const t = s.trim();
+      if (!t) return [] as number[];
+      return t
+        .split(',')
+        .map((x) => Number(x.trim()))
+        .filter((n) => Number.isSafeInteger(n) && n !== 0);
+    }),
+  // Evidence-gated behavior evolution (AGI capability 2). Model proposals are
+  // recorded only; publishing still needs host receipts, held-out replay and a
+  // healthy canary. Default OFF.
+  BEHAVIOR_EVOLUTION_ENABLED: booleanFromEnv.default(false),
+  BEHAVIOR_EVOLUTION_CHAT_IDS: z
+    .string()
+    .default('')
+    .transform((s) => {
+      const t = s.trim();
+      if (!t) return [] as number[];
+      return t
+        .split(',')
+        .map((x) => Number(x.trim()))
+        .filter((n) => Number.isSafeInteger(n) && n !== 0);
+    }),
+  // Conversation Field + SocialAct dual-core reply router (AGI capability 3).
+  // Default OFF; empty chat list = all chats once explicitly enabled.
+  SOCIAL_DUAL_CORE_ENABLED: booleanFromEnv.default(false),
+  SOCIAL_DUAL_CORE_CHAT_IDS: z
+    .string()
+    .default('')
+    .transform((s) => {
+      const t = s.trim();
+      if (!t) return [] as number[];
+      return t
+        .split(',')
+        .map((x) => Number(x.trim()))
+        .filter((n) => Number.isSafeInteger(n) && n !== 0);
+    }),
   // Event-backed mission/process continuity. It only emits durable wake and
   // checkpoint records; tools and Telegram side effects still need a separate
   // host-owned adapter/authority decision.
@@ -131,15 +168,9 @@ export const coreSection = {
   // `world_change`: the projector already consumed that event type, but nothing
   // emitted it, so the World entity table stayed empty. Facts only, no inference.
   WORLD_FACTS_ENABLED: booleanFromEnv.default(false),
-  // 总开关（默认开；关掉则 isCoreChat 全 false，shadow 零开销）。
-  CORE_V2_ENABLED: booleanFromEnv.default(true),
   // Phase 2 双写：旧表写入后同步 belief（读投影）。默认开（best-effort，
   // 失败只打日志不拦路）。关掉则 core_beliefs 停更，读侧照常。
   CORE_DUAL_WRITE: booleanFromEnv.default(true),
-  // 灰度群，逗号分隔。空 = 全量生效（与 TURN_ACTOR/MULTI_AGENT 一致）。
-  CORE_V2_CHAT_IDS: z.string().default(''),
-  // Belief View 注入 prompt 的预算（Phase 2 才用，Phase 0 只定义）
-  BELIEF_VIEW_INJECT_MAX: z.coerce.number().int().default(4),
   BELIEF_TTL_DEFAULT_SEC: z.coerce.number().int().default(7776000),
   // Phase 6：drive satiation 半衰期（秒，默认 6h，与 norms TTL 同量级）。
   // halflifeSec() 经 env() 读这里（Phase 6 前直读 process.env，已收敛）。

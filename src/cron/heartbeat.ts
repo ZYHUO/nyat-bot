@@ -15,14 +15,15 @@
 //   - 定点任务:当天/当周窗口已过且未跑 → 立即补跑一次
 // 旧模式仍以 Redis(xxb:tick:lastrun:<name>) 的派发时间续算。
 //
-// 防重叠沿用 safeRun(同名任务在跑就跳过,锁握到真正 settle)。
+// 防重叠沿用 safeRun(同名任务在跑就跳过,锁握到真正 settle;
+// 超时/关停发送 AbortSignal,不合作任务保持锁并标记 unknown)。
 // ────────────────────────────────────────
 
 import { env } from '../env.js';
 import { logger } from '../shared/logger.js';
 import { getRedis } from '../db/redis.js';
 import { runWithAiWorkload } from '../ai/workload.js';
-import { claimScheduledRun, finishScheduledRun, getScheduledCompletion, getScheduledFinishedAt, getScheduledRun, renewScheduledRun, startScheduledRun } from './scheduled-runs.js';
+import { abandonScheduledRun, claimScheduledRun, finishScheduledRun, getScheduledCompletion, getScheduledFinishedAt, getScheduledRun, renewScheduledRun, startScheduledRun } from './scheduled-runs.js';
 import type { ScheduledClaim } from './scheduled-runs.js';
 
 export type TickTaskOutcome = { status: 'completed' | 'skipped'; reason?: string };
@@ -35,8 +36,8 @@ export type TickTask = {
   dailyAt?: { hour: number; minute: number };
   /** 每周北京时间(0=周日..6=周六)。 */
   weeklyAt?: { day: number; hour: number; minute: number };
-  /** 任务体。 */
-  run: () => Promise<void | TickTaskOutcome>;
+  /** 任务体；超时或关停时通过 signal 请求协作取消。 */
+  run: (signal: AbortSignal) => Promise<void | TickTaskOutcome>;
   /** Only audited idempotent tasks may replay after a failed/lost attempt. */
   retrySafe?: boolean;
 };
@@ -48,6 +49,7 @@ const registry: TickTask[] = [];
 let _heartbeat: NodeJS.Timeout | undefined;
 let _initialScan: NodeJS.Timeout | undefined;
 let _scanning = false;
+let _dispatchGeneration = 0;
 
 /** Return the UTC epoch seconds for a Beijing wall-clock time on today's date. */
 function bjTodayAt(hour: number, minute: number, nowSec: number): number {
@@ -86,55 +88,87 @@ function durableCadenceBase(task: TickTask): number {
   return task.everySec !== undefined ? getScheduledFinishedAt(task.name) : getScheduledCompletion(task.name);
 }
 
-async function getLastRun(task: TickTask): Promise<number> {
-  if (env().DURABLE_CRON_ENABLED) return durableCadenceBase(task) / 1000;
+type LastRunRead = { known: true; value: number } | { known: false };
+
+/**
+ * 非 durable 模式下读 Redis 的 lastRun。读失败 / 值损坏返回 `known: false`，
+ * 不能等同于 `0`（never_run）——否则非幂等任务会被当成"从没跑过"重复派发。
+ */
+async function readLastRun(task: TickTask): Promise<LastRunRead> {
   try {
     const v = await getRedis().get(LASTRUN_KEY(task.name));
-    return v ? Number(v) : 0;
+    if (!v) return { known: true, value: 0 };
+    const parsed = Number(v);
+    if (!Number.isFinite(parsed) || parsed < 0) return { known: false };
+    return { known: true, value: parsed };
   } catch {
-    return 0;
+    return { known: false };
   }
 }
 
-async function setLastRun(name: string, ts: number): Promise<void> {
+/** 写 lastRun；返回是否可靠落账。 */
+async function setLastRun(name: string, ts: number): Promise<boolean> {
   try {
     // TTL 40 天:间隔任务最长 6h,定点任务最长 7 天,40 天足够覆盖且能自清洁
     await getRedis().set(LASTRUN_KEY(name), String(ts), 'EX', 40 * 86400);
+    return true;
   } catch {
-    /* non-critical */
+    return false;
   }
-}
-
-/** 判断任务是否到期。返回 true = 该跑了。 */
-async function isDue(task: TickTask, nowSec: number): Promise<boolean> {
-  const next = nextTickDueAt(task, nowSec, await getLastRun(task), env().PROACTIVE_ACTIVATED_AT_SEC ?? 0);
-  return next !== null && next <= nowSec;
 }
 
 async function scan(): Promise<void> {
   if (_scanning) return;
   _scanning = true;
+  const generation = _dispatchGeneration;
   try {
     const nowSec = Math.floor(Date.now() / 1000);
     for (const task of registry) {
       try {
+        if (generation !== _dispatchGeneration) return;
         if (env().DURABLE_CRON_ENABLED) {
           if (_running.has(task.name)) continue;
-          const due = nextTickDueAt(task, nowSec, await getLastRun(task), env().PROACTIVE_ACTIVATED_AT_SEC ?? 0);
+          const due = nextTickDueAt(task, nowSec, durableCadenceBase(task) / 1000, env().PROACTIVE_ACTIVATED_AT_SEC ?? 0);
+          if (generation !== _dispatchGeneration) return;
           const claim = claimScheduledRun(task.name, due === null ? null : due * 1000, task.retrySafe === true,
             Date.now(), task.everySec === undefined ? undefined : task.everySec * 1000);
           if (claim) {
             // Dispatch telemetry must not hold a SQLite claim behind Redis's
             // offline queue; Redis is not this run's completion authority.
-            try { if (getRedis().status === 'ready') void setLastRun(task.name, nowSec); }
-            catch { /* telemetry cannot prevent a durable claim from starting */ }
+            try {
+              if (getRedis().status === 'ready') {
+                void setLastRun(task.name, nowSec).then((ok) => {
+                  if (!ok) logger.warn({ name: task.name }, 'tick: lastRun telemetry write failed');
+                });
+              }
+            } catch { /* telemetry cannot prevent a durable claim from starting */ }
             void safeRunTick(task.name, task.run, claim).catch((err: unknown) => logger.error({ err, name: task.name }, 'Scheduled task start failed'));
           }
           continue;
         }
-        if (_running.has(task.name) || !(await isDue(task, nowSec))) continue;
+        if (_running.has(task.name)) continue;
+        const lastRun = await readLastRun(task);
+        if (generation !== _dispatchGeneration) return;
+        if (!lastRun.known) {
+          if (task.retrySafe !== true) {
+            logger.warn({ name: task.name }, 'tick: lastRun unreadable; skipping non-idempotent task');
+            continue;
+          }
+          logger.warn({ name: task.name }, 'tick: lastRun unreadable; retry-safe task proceeding');
+        }
+        const next = nextTickDueAt(task, nowSec, lastRun.known ? lastRun.value : 0, env().PROACTIVE_ACTIVATED_AT_SEC ?? 0);
+        if (next === null || next > nowSec) continue;
+        if (generation !== _dispatchGeneration) return;
         // 先记 lastRun 再跑:防止任务跑很久期间心跳重入导致双发
-        await setLastRun(task.name, nowSec);
+        const recorded = await setLastRun(task.name, nowSec);
+        if (generation !== _dispatchGeneration) return;
+        if (!recorded) {
+          if (task.retrySafe !== true) {
+            logger.warn({ name: task.name }, 'tick: lastRun write failed; skipping non-idempotent task');
+            continue;
+          }
+          logger.warn({ name: task.name }, 'tick: lastRun write failed; retry-safe task proceeding');
+        }
         void safeRunTick(task.name, task.run);
       } catch (err) {
         logger.warn({ err, name: task.name }, 'tick: due-check failed');
@@ -145,7 +179,7 @@ async function scan(): Promise<void> {
   }
 }
 
-// ── safeRun:沿用原 scheduler 的语义(锁握到真正 settle,超时不放锁) ──
+// ── safeRun:锁握到真正 settle；超时先取消，不合作则保持锁并标记 unknown ──
 
 const CRON_TIMEOUT_MS: Record<string, number> = {
   'model-check': 60_000,
@@ -153,28 +187,46 @@ const CRON_TIMEOUT_MS: Record<string, number> = {
   'cleanup': 5 * 60_000,
   'knowledge-sync': 15 * 60_000,
   'user-profile-sync': 10 * 60_000,
-  'sleep-cycle': 60_000,
+  'sleep-cycle': 3 * 60_000,
   'channel-sync': 10 * 60_000,
+  'memory-dream': 90_000,
   // 命令学习可路由到 mundo(深推理,单次可达 480s);放宽到 12min 免慢调用撞死 tick。
   'bot-command-learn': 12 * 60_000,
 };
 const DEFAULT_CRON_TIMEOUT_MS = 5 * 60_000;
+const CANCELLATION_GRACE_MS = 1_000;
+const DRAIN_TIMEOUT_MS = 10_000;
 
 const _running = new Set<string>();
-const activeTasks = new Set<Promise<void>>();
+
+interface ActiveTickTask {
+  name: string;
+  claim?: ScheduledClaim;
+  controller: AbortController;
+  body: Promise<void>;
+  current: TickRuntimeSnapshot;
+  startedAt: number;
+  renewal?: NodeJS.Timeout;
+  timedOut: boolean;
+  settled: boolean;
+  finalized: boolean;
+}
+
+const activeRuns = new Map<string, ActiveTickTask>();
+let _draining: Promise<TickDrainResult> | undefined;
 
 export interface TickRuntimeSnapshot {
   lastStartedAt: number | null;
   lastFinishedAt: number | null;
   durationMs: number | null;
-  result: 'completed' | 'skipped' | 'failed' | null;
+  result: 'completed' | 'skipped' | 'failed' | 'unknown' | null;
   reason: string | null;
   timedOut: boolean;
 }
 
 const snapshots = new Map<string, TickRuntimeSnapshot>();
 const STATUS_KEY = (name: string) => `xxb:tick:status:${name}`;
-const SAFE_REASONS = new Set(['disabled', 'no_evidence', 'cooldown', 'model_skip', 'empty_output', 'unparsed', 'llm_failed', 'not_due']);
+const SAFE_REASONS = new Set(['disabled', 'no_evidence', 'cooldown', 'model_skip', 'empty_output', 'unparsed', 'llm_failed', 'not_due', 'timeout', 'shutdown']);
 
 function saveSnapshot(name: string, value: TickRuntimeSnapshot): void {
   snapshots.set(name, value);
@@ -193,11 +245,43 @@ function decodeSnapshot(raw: string | null): TickRuntimeSnapshot | null {
     const num = (k: string) => typeof d[k] === 'number' && Number.isFinite(d[k]) && Number(d[k]) >= 0 ? Number(d[k]) : null;
     return {
       lastStartedAt: num('lastStartedAt'), lastFinishedAt: num('lastFinishedAt'), durationMs: num('durationMs'),
-      result: d.result === 'completed' || d.result === 'skipped' || d.result === 'failed' ? d.result : null,
+      result: d.result === 'completed' || d.result === 'skipped' || d.result === 'failed' || d.result === 'unknown' ? d.result : null,
       reason: typeof d.reason === 'string' && SAFE_REASONS.has(d.reason) ? d.reason : null,
       timedOut: d.timedOut === true,
     };
   } catch { return null; }
+}
+
+function clearRenewal(active: ActiveTickTask): void {
+  if (active.renewal) clearInterval(active.renewal);
+  active.renewal = undefined;
+}
+
+function waitForCancellation(ms: number): Promise<void> {
+  return new Promise((resolve) => { setTimeout(resolve, ms); });
+}
+
+function markAbandoned(active: ActiveTickTask, reason: 'timeout' | 'shutdown'): void {
+  if (active.finalized) return;
+  active.finalized = true;
+  clearRenewal(active);
+  active.current = { ...active.current, result: 'unknown', reason, timedOut: active.timedOut };
+  saveSnapshot(active.name, active.current);
+  if (active.claim) abandonScheduledRun(active.claim);
+  logger.error({ name: active.name, reason }, 'Tick task did not settle after cancellation; overlap lock retained');
+}
+
+async function cancelForTimeout(active: ActiveTickTask, timeoutMs: number): Promise<void> {
+  if (active.settled || active.timedOut) return;
+  active.timedOut = true;
+  active.current = { ...active.current, lastFinishedAt: Date.now(), durationMs: Math.round(performance.now() - active.startedAt),
+    result: 'failed', reason: 'timeout', timedOut: true };
+  saveSnapshot(active.name, active.current);
+  logger.warn({ name: active.name, timeoutMs }, 'Tick task exceeded timeout; cancellation requested');
+  active.controller.abort(new Error('cron_timeout'));
+  clearRenewal(active);
+  await Promise.race([active.body, waitForCancellation(CANCELLATION_GRACE_MS)]);
+  markAbandoned(active, 'timeout');
 }
 
 async function safeRunTick(name: string, fn: TickTask['run'], claim?: ScheduledClaim): Promise<void> {
@@ -210,24 +294,37 @@ async function safeRunTick(name: string, fn: TickTask['run'], claim?: ScheduledC
     } catch { logger.error({ name }, 'Scheduled task lease renewal failed'); }
   }, 20_000) : undefined;
   renewal?.unref();
-  const start = performance.now();
+  const startedAt = performance.now();
   let current: TickRuntimeSnapshot = { lastStartedAt: Date.now(), lastFinishedAt: null, durationMs: null, result: null, reason: null, timedOut: false };
-  saveSnapshot(name, current);
-  const timeoutMs = CRON_TIMEOUT_MS[name] ?? DEFAULT_CRON_TIMEOUT_MS;
-  const task: Promise<void> = Promise.resolve().then(() => runWithAiWorkload('background', fn)).then(
+  const active: ActiveTickTask = { name, claim, controller: new AbortController(), body: Promise.resolve(), current,
+    startedAt, renewal, timedOut: false, settled: false, finalized: false };
+  const body: Promise<void> = Promise.resolve().then(() => runWithAiWorkload('background', () => fn(active.controller.signal))).then(
     (outcome) => {
-      current = { ...current, lastFinishedAt: Date.now(), durationMs: Math.round(performance.now() - start),
-        result: outcome?.status === 'skipped' ? 'skipped' : 'completed',
-        reason: outcome?.reason && SAFE_REASONS.has(outcome.reason) ? outcome.reason : null };
+      if (active.finalized) return;
+      active.finalized = true;
+      clearRenewal(active);
+      current = { ...active.current, lastFinishedAt: Date.now(), durationMs: Math.round(performance.now() - startedAt),
+        result: active.timedOut ? 'failed' : outcome?.status === 'skipped' ? 'skipped' : 'completed',
+        reason: active.timedOut ? 'timeout' : outcome?.reason && SAFE_REASONS.has(outcome.reason) ? outcome.reason : null };
+      active.current = current;
       saveSnapshot(name, current);
       if (claim) {
         const transientSkip = outcome?.status === 'skipped' && ['llm_failed', 'empty_output', 'unparsed'].includes(outcome.reason ?? '');
-        finishScheduledRun(claim, transientSkip ? 'failed' : outcome?.status === 'skipped' ? 'skipped' : 'succeeded');
+        finishScheduledRun(claim, active.timedOut || transientSkip ? 'failed' : outcome?.status === 'skipped' ? 'skipped' : 'succeeded');
       }
-      logger.debug({ name, durationMs: current.durationMs }, 'Tick task completed');
+      logger.debug({ name, durationMs: current.durationMs, result: current.result },
+        active.timedOut ? 'Tick task settled after timeout' : 'Tick task completed');
     },
     (err: unknown) => {
-      current = { ...current, lastFinishedAt: Date.now(), durationMs: Math.round(performance.now() - start), result: 'failed' };
+      if (active.finalized) {
+        logger.debug({ err, name }, 'Tick task rejected after cancellation');
+        return;
+      }
+      active.finalized = true;
+      clearRenewal(active);
+      current = { ...active.current, lastFinishedAt: Date.now(), durationMs: Math.round(performance.now() - startedAt),
+        result: 'failed', reason: active.timedOut ? 'timeout' : active.current.reason };
+      active.current = current;
       saveSnapshot(name, current);
       if (claim) finishScheduledRun(claim, 'failed');
       logger.error({ err, name, durationMs: current.durationMs }, 'Tick task failed');
@@ -235,16 +332,23 @@ async function safeRunTick(name: string, fn: TickTask['run'], claim?: ScheduledC
   ).catch((err: unknown) => {
     // A settlement storage failure leaves the durable run recoverable/unknown.
     logger.error({ err, name }, 'Scheduled task settlement failed');
-  }).finally(() => { if (renewal) clearInterval(renewal); _running.delete(name); activeTasks.delete(task); });
-  activeTasks.add(task);
+  }).finally(() => {
+    active.settled = true;
+    clearRenewal(active);
+    _running.delete(name);
+    activeRuns.delete(name);
+  });
+  active.body = body;
+  activeRuns.set(name, active);
+  saveSnapshot(name, current);
+  const timeoutMs = CRON_TIMEOUT_MS[name] ?? DEFAULT_CRON_TIMEOUT_MS;
   let timer: NodeJS.Timeout | undefined;
   try {
-    await Promise.race([task, new Promise<void>((resolve) => {
+    await Promise.race([body, new Promise<void>((resolve) => {
       timer = setTimeout(() => {
-        current = { ...current, timedOut: true };
-        saveSnapshot(name, current);
-        logger.warn({ name, timeoutMs }, 'Tick task exceeded timeout; overlap lock retained');
-        resolve();
+        void cancelForTimeout(active, timeoutMs).catch((err: unknown) => {
+          logger.error({ err, name }, 'Tick task cancellation failed');
+        }).finally(resolve);
       }, timeoutMs);
     })]);
   } finally { if (timer) clearTimeout(timer); }
@@ -318,29 +422,59 @@ export function registerTickTask(task: TickTask): void {
 /** 启动心跳。 */
 export function startHeartbeat(): void {
   if (_heartbeat) return;
+  _dispatchGeneration++;
   // 首扫延迟 5s:等服务初始化(Redis/bot)就绪
   _initialScan = setTimeout(() => { _initialScan = undefined; void scan(); }, 5_000);
   _heartbeat = setInterval(() => { void scan(); }, HEARTBEAT_MS);
   logger.info({ heartbeatMs: HEARTBEAT_MS, tasks: registry.length }, 'Tick heartbeat started');
 }
 
-/** 停止心跳(测试/关停用)。 */
+/** 停止派发并请求取消在飞任务；未 settle 的任务仍保留防重叠锁。 */
 export function stopHeartbeat(): void {
+  _dispatchGeneration++;
   if (_initialScan) { clearTimeout(_initialScan); _initialScan = undefined; }
   if (_heartbeat) {
     clearInterval(_heartbeat);
     _heartbeat = undefined;
   }
+  for (const active of activeRuns.values()) {
+    if (!active.controller.signal.aborted) active.controller.abort(new Error('cron_shutdown'));
+  }
   registry.length = 0;
-  // A live async task keeps its overlap lock until it actually settles.
   snapshots.clear();
   logger.info('Tick heartbeat stopped');
 }
 
-/** Stop dispatch, then join real task bodies (not their timeout notifications). */
-export async function drainHeartbeat(): Promise<void> {
-  stopHeartbeat();
-  await Promise.allSettled([...activeTasks]);
+export interface TickDrainResult {
+  drained: boolean;
+  pending: string[];
+  tasks: Array<Pick<TickRuntimeSnapshot, 'result' | 'reason' | 'timedOut'> & { name: string }>;
+}
+
+/** Stop dispatch, abort in-flight work, and wait no longer than the shutdown budget. */
+export async function drainHeartbeat(): Promise<TickDrainResult> {
+  if (_draining) return _draining;
+  _draining = (async () => {
+    const running = [...activeRuns.values()];
+    stopHeartbeat();
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      Promise.allSettled(running.map((active) => active.body)),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, DRAIN_TIMEOUT_MS); }),
+    ]);
+    if (timer) clearTimeout(timer);
+    for (const active of running) {
+      if (!active.settled) {
+        try { markAbandoned(active, active.timedOut ? 'timeout' : 'shutdown'); }
+        catch (err) { logger.error({ err, name: active.name }, 'Tick task abandonment failed'); }
+      }
+    }
+    const pending = running.filter((active) => !active.settled).map((active) => active.name);
+    return { drained: pending.length === 0, pending,
+      tasks: running.map((active) => ({ name: active.name, result: active.current.result,
+        reason: active.current.reason, timedOut: active.timedOut })) };
+  })().finally(() => { _draining = undefined; });
+  return _draining;
 }
 
 /** 测试/诊断:当前注册表。 */

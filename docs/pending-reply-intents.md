@@ -68,9 +68,9 @@ memory-source storage remain the authority described in the durable ingress and
 memory projection documents. Telegram does not generally emit deletion events;
 only observed platform recall information can be checked.
 
-The pre-existing Turn Actor remains in use outside Meta; its cancellation helper
-now also requires the obligation's actual author. Its full scheduler is not
-replaced by these lanes. Background goal checks still need a distinct verified
+The pre-existing Turn Actor and its scheduler have been retired; Meta is the
+sole production conversation runtime. These lanes no longer depend on Turn Actor
+cancellation helpers. Background goal checks still need a distinct verified
 change/publication contract: a prompt saying no_update is not a runtime proof of
 zero external output. This change does not claim to implement that contract.
 

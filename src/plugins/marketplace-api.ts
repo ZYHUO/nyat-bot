@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import type { Bot } from 'grammy';
 import type { Redis } from 'ioredis';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -17,6 +17,7 @@ export interface PluginMarketplaceApiConfig {
   adminToken: string;
   submitRatePerHour: number;
   publicOrigin?: string;
+  privateMode?: boolean;
 }
 
 export interface PluginMarketplaceApiDeps {
@@ -192,6 +193,20 @@ export function createPluginMarketplaceApi(deps: PluginMarketplaceApiDeps): Hono
     c.header('X-Frame-Options', 'DENY');
     c.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     if (!deps.config.enabled) return c.json({ ok: false, error: 'plugin_marketplace_disabled' }, 404);
+    if (deps.config.privateMode !== false && !c.req.path.endsWith('/admin/login')) {
+      if (!deps.config.adminToken || !verifyAdminCookie(deps.config.adminToken, readCookie(c.req.header('cookie'), ADMIN_COOKIE))) {
+        return c.json({ ok: false, error: 'unauthorized' }, 401);
+      }
+      if (c.req.method !== 'GET') {
+        const origin = c.req.header('origin');
+        if (!origin) return c.json({ ok: false, error: 'csrf_blocked' }, 403);
+        try {
+          if (new URL(origin).origin !== new URL(expectedPublicOrigin(c.req.url, deps.config.publicOrigin)).origin) {
+            return c.json({ ok: false, error: 'csrf_blocked' }, 403);
+          }
+        } catch { return c.json({ ok: false, error: 'csrf_blocked' }, 403); }
+      }
+    }
     await next();
   });
 
@@ -364,13 +379,13 @@ export function createPluginMarketplaceApi(deps: PluginMarketplaceApiDeps): Hono
   api.get('/install/:id', (c) => {
     const submission = deps.store.getApproved(c.req.param('id'));
     if (!submission) return c.json({ ok: false, error: 'plugin_not_found' }, 404);
-    const prompt = `安装插件 ${submission.pluginId}`;
+    const prompt = `安装 mod ${submission.pluginId}`;
     const username = deps.bot.botInfo?.username;
     const telegramUrl = username ? `https://t.me/${username}?text=${encodeURIComponent(prompt)}` : null;
     return c.json({ ok: true, prompt, telegramUrl, qqPrompt: prompt });
   });
 
-  api.post('/submissions', async (c) => {
+  const submitMod = async (c: Context) => {
     const ip = (c.req.header('x-forwarded-for')?.split(',')[0]?.trim()
       || c.req.header('x-real-ip') || 'unknown').slice(0, 128);
     const bucket = Math.floor(Date.now() / 3_600_000);
@@ -429,7 +444,9 @@ export function createPluginMarketplaceApi(deps: PluginMarketplaceApiDeps): Hono
       }
     }
     return c.json({ ok: true, submissionId: submission.id, status: submission.status }, 202);
-  });
+  };
+  if (deps.config.privateMode !== false) api.post('/admin/import', submitMod);
+  else api.post('/submissions', submitMod);
 
   api.get('/submissions/:id', (c) => {
     const submission = deps.store.getSubmissionSummary(c.req.param('id'));

@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // host admin 命名空间：权限自检（admin 权限不一定给到）+ 底线闸测试。
 
-const MASTER = 6251541967;
-const GROUP = -1002450361141;
+const MASTER = 1000000001;
+const GROUP = -1001000000011;
 
 const getChatMemberMock = vi.fn(async () => ({
   status: 'administrator',

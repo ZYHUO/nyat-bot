@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { canonicalJson } from '../shared/event-identity.js';
 import { isInFlightCodeActForUser } from './speaker-burst.js';
 import { selectHeartTargets } from './heart-targets.js';
-import { withWaitRecheckSlot } from './wait-recheck-slot.js';
 import type { WaitRecheckControl } from './wait-recheck-slot.js';
 import { env } from '../env.js';
 import { getRedis } from '../db/redis.js';
@@ -20,8 +19,6 @@ import { getAttentionAccumulator } from './index.js';
 import { isMessageAnswered } from './answered.js';
 import { metaMuteBlocksReply } from './ingress-intercepts.js';
 import { assertInputBatchCurrent, hasUnansweredIntentRevision } from './pending-intent.js';
-import { heartRoute, hasTimedBypass } from './heart-route.js';
-import { evaluateMetaHeart } from './heart-adapter.js';
 import { evaluateMetaTiming } from './timing-adapter.js';
 import type { MetaWaitAnchor, MetaWaitResume } from './timing-adapter.js';
 
@@ -46,9 +43,6 @@ export async function recheckMetaWaitAnchor(anchor: MetaWaitAnchor, resume: Meta
   const waitGeneration = resume.waitGeneration;
   const source = messages[messages.length - 1]!;
   if (source.messageId !== anchor.messageId || source.uid !== anchor.userId) return;
-  const route = heartRoute(env(), chatId);
-  // A configuration handoff must not recycle an old Heart authorization.
-  if (route === 'bypass') return;
   let contextFingerprint: string | undefined;
   let control: WaitRecheckControl | undefined;
   // Frequent model-boundary checks stay cheap. The full source/policy read is
@@ -58,7 +52,7 @@ export async function recheckMetaWaitAnchor(anchor: MetaWaitAnchor, resume: Meta
       const liveScope = resolveContextScope(chatId, anchor.messageThreadId);
       if (control && !await control.isCurrent()) return false;
       if (!env().TIMING_GATE_ENABLED || !checkCodeActActivation(anchor).allowed || !liveScope
-        || !matchesContextScope(scope, liveScope) || heartRoute(env(), chatId) !== route
+        || !matchesContextScope(scope, liveScope)
         || anchor.ongoingFollowup && !isInFlightCodeActForUser(chatId, source.uid)) return false;
       assertInputBatchCurrent(messages);
       const state = await getChatState(chatId);
@@ -68,8 +62,7 @@ export async function recheckMetaWaitAnchor(anchor: MetaWaitAnchor, resume: Meta
   const current = async (): Promise<boolean> => {
     try {
       const config = env();
-      if (!await stillClaimed() || await hasTimedBypass(chatId, true)
-        || await getSleepPhase(undefined, true, true) !== 'awake') return false;
+      if (!await stillClaimed() || await getSleepPhase(undefined, true, true) !== 'awake') return false;
       if (scope.platform === 'telegram') {
         if (!await isGroupAllowed(getRedis(), configFromEnv(config), chatId)) return false;
       } else {
@@ -116,14 +109,9 @@ export async function recheckMetaWaitAnchor(anchor: MetaWaitAnchor, resume: Meta
     control = slot;
     if (!await current()) return;
     const beforeEffect = async (): Promise<boolean> => await current() && (!control || await control.beginEffects()) && await stillClaimed();
-    const verdict = route === 'heart'
-      ? await evaluateMetaHeart({ chatId, formatted: source, layer: anchor.layer,
-        batchMessages: messages, targetMessageIds: scope.platform === 'telegram' ? targetMessageIds : undefined, addressed: anchor.addressed,
-        cognitiveAnchorEventId: anchor.cognitiveAnchorEventId, waitResume: true,
-        signal: control?.signal, isCurrent: stillClaimed, beforeEffect })
-      : { ...await evaluateMetaTiming({ chatId, formatted: source, isDirect: false,
-        layer: anchor.layer, cognitiveAnchorEventId: anchor.cognitiveAnchorEventId,
-        waitResume: true, isCurrent: stillClaimed }), layer: anchor.layer, targetMessageIds: [source.messageId] };
+    const verdict = { ...await evaluateMetaTiming({ chatId, formatted: source, isDirect: false,
+      layer: anchor.layer, cognitiveAnchorEventId: anchor.cognitiveAnchorEventId,
+      waitResume: true, isCurrent: stillClaimed }), layer: anchor.layer, targetMessageIds: [source.messageId] };
     // Only fresh target-group input can drive a QQ participation grant. Do
     // not downgrade an unexpectedly grant-driven reply to ordinary attention.
     if (verdict.verdict !== 'allow' || ('qqAssignmentId' in verdict && verdict.qqAssignmentId) || !await current()) return;
@@ -138,14 +126,12 @@ export async function recheckMetaWaitAnchor(anchor: MetaWaitAnchor, resume: Meta
         layer: verdict.layer, reason: `wait_resume:${verdict.reason}`,
         textPreview: (message.textContent || '').slice(0, 200),
         cognitiveAnchorEventId: message.eventIdentity?.eventId,
+        dispatchDecision: anchor.dispatchDecision,
         payload: { username: message.username, fullName: message.fullName, heartBatchTarget: true,
           ...('path' in verdict ? { heartPath: verdict.path } : {}),
           ...(message.replyTo ? { replyTo: message.replyTo } : {}) },
       }, { requireDurable: true, beforePersist: current });
     }
   };
-  if (route === 'heart' && scope.platform === 'telegram') {
-    await withWaitRecheckSlot({ chatId, formatted: source, layer: anchor.layer, addressed: !!anchor.addressed,
-      cognitiveAnchorEventId: anchor.cognitiveAnchorEventId }, evaluate, stillClaimed);
-  } else await evaluate();
+  await evaluate();
 }

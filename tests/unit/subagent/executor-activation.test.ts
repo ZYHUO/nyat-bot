@@ -25,9 +25,8 @@ import { runCodeActTask } from '../../../src/subagent/executor.js';
 
 beforeEach(() => {
   vi.clearAllMocks();
-  f.config.META_SUBAGENT_ENABLED = true;
+  f.config.CODEACT_ISOLATION_ENABLED = true;
   f.config.META_ACTIVATED_AT_SEC = 100;
-  f.config.META_SUBAGENT_CHAT_IDS = [42];
   waitState.mockResolvedValue({ state: 'RUNNING', waitGeneration: 'new' });
   f.get.mockResolvedValue(null);
   f.state.mockReset();
@@ -55,8 +54,8 @@ describe('executor activation boundary on local and resumed tasks', () => {
     expect(JSON.parse(args[2])).toMatchObject({ reason: 'predates_activation', task: before });
     for (const effect of [f.state, f.persist, f.send, f.collect]) expect(effect).not.toHaveBeenCalled();
   });
-  it('holds new tasks if Meta is switched off after enqueue', async () => {
-    f.config.META_SUBAGENT_ENABLED = false;
+  it('holds new tasks if isolation is switched off after enqueue', async () => {
+    f.config.CODEACT_ISOLATION_ENABLED = false;
     await runCodeActTask({ id: 'synthetic-new', chatId: 42, createdAt: 101000, status: 'queued', contentDirection: 'new synthetic task' });
     expect(f.archive).toHaveBeenCalledOnce();
     expect(f.state).not.toHaveBeenCalled();

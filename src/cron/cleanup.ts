@@ -36,6 +36,8 @@ export function pruneLogRetention(): void {
     { table: 'fate_history', sql: "DELETE FROM fate_history WHERE created_at < datetime(?, 'unixepoch')", cutoff: d90 },
     // daily_stats.date 是 'YYYY-MM-DD' 文本,ISO 字典序可比
     { table: 'daily_stats', sql: "DELETE FROM daily_stats WHERE date < date(?, 'unixepoch')", cutoff: d180 },
+    // active_users 并集表与 daily_stats 同 180 天窗口
+    { table: 'daily_stats_active_users', sql: "DELETE FROM daily_stats_active_users WHERE date < date(?, 'unixepoch')", cutoff: d180 },
     { table: 'reply_reflections', sql: 'DELETE FROM reply_reflections WHERE updated_at < ?', cutoff: d180 },
   ];
   for (const { table, sql, cutoff } of jobs) {
@@ -51,7 +53,7 @@ export function pruneLogRetention(): void {
 export async function runCleanup(deps?: CleanupDeps): Promise<void> {
   // Cleanup tasks (best-effort, errors are caught internally).
   // Redis context / pending buffers are NOT handled here — they expire via
-  // rolling TTLs at the write sites (context/manager.ts, turn/buffer.ts).
+  // rolling TTLs at the write sites (context/manager.ts, etc.).
 
   // 4. Prune reviewed allowlist entries older than 30 days
   if (deps) {

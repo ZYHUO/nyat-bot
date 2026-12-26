@@ -148,6 +148,10 @@ export const socialActProposalSchema = z.object({
   innerState: innerStateSchema.optional(),
   judge: judgeSnapshotSchema.optional(),
   metaDispatch: metaDispatchSnapshotSchema.optional(),
+  routing: z.object({
+    core: z.enum(['fast', 'deep']),
+    reason: z.string().trim().min(1).max(120),
+  }).strict().optional(),
   capability: capabilitySnapshotSchema,
   conversationField: conversationFieldSchema.optional(),
   mission: missionProposalSchema.optional(),
@@ -205,6 +209,8 @@ export interface SocialActRecord {
   occurredAt: number;
   judgeAction: JudgeResult['action'] | null;
   judgeLevel: JudgeResult['level'] | null;
+  routingCore: 'fast' | 'deep' | null;
+  routingReason: string | null;
   bubbleCount: number;
   mediaKinds: string[];
   mediaPurposes: string[];
@@ -242,6 +248,7 @@ export interface SocialActReplayReport {
   orphanOutcomes: number;
   statusCounts: Record<SocialActOutcomeStatus, number>;
   intentCounts: Partial<Record<SocialActIntent, number>>;
+  routingCounts: { fast: number; deep: number; unclassified: number };
   intentStatusCounts: Record<string, Partial<Record<SocialActOutcomeStatus, number>>>;
   delivery: {
     plannedBubbles: number;
@@ -407,6 +414,29 @@ export function isSocialActShadowChat(
   return config.chatIds.length === 0 || config.chatIds.includes(chatId);
 }
 
+/**
+ * Host outcome recording is enabled by either the Phase 1 shadow rollout or the
+ * dual-core rollout, each with its own chat graylist. Keeping the two gates
+ * separate means enabling dual-core never widens an unrelated shadow flag.
+ */
+export function isSocialActRecordingChat(
+  chatId: number,
+  config: {
+    dualCoreEnabled?: boolean;
+    dualCoreChatIds?: number[];
+    shadowEnabled?: boolean;
+    shadowChatIds?: number[];
+  },
+): boolean {
+  return isSocialActShadowChat(chatId, {
+    enabled: config.dualCoreEnabled === true,
+    chatIds: config.dualCoreChatIds ?? [],
+  }) || isSocialActShadowChat(chatId, {
+    enabled: config.shadowEnabled === true,
+    chatIds: config.shadowChatIds ?? [],
+  });
+}
+
 /** Parse a model or host proposal. Validation never grants execution authority. */
 export function parseSocialActProposal(value: unknown): SocialActProposal | null {
   const result = socialActProposalSchema.safeParse(value);
@@ -511,6 +541,16 @@ function parseRecord(event: CognitiveEvent, chatId: number): SocialActRecord | n
   const judgeLevel = fact['judgeLevel'] === 'L0_RULE' || fact['judgeLevel'] === 'L1_MICRO' || fact['judgeLevel'] === 'L2_AI'
     ? fact['judgeLevel']
     : null;
+  const rawRouting = fact['routing'];
+  const routing = rawRouting && typeof rawRouting === 'object' && !Array.isArray(rawRouting)
+    ? rawRouting as Record<string, unknown>
+    : null;
+  const routingCore: 'fast' | 'deep' | null = routing?.['core'] === 'fast'
+    ? 'fast'
+    : routing?.['core'] === 'deep' ? 'deep' : null;
+  const routingReason = typeof routing?.['reason'] === 'string'
+    ? (routing['reason'] as string).slice(0, 120)
+    : null;
   const innerState = fact['innerState'];
   const currentNeed = innerState && typeof innerState === 'object'
     ? (innerState as Record<string, unknown>)['currentNeed']
@@ -541,6 +581,8 @@ function parseRecord(event: CognitiveEvent, chatId: number): SocialActRecord | n
     occurredAt: event.occurredAt,
     judgeAction,
     judgeLevel,
+    routingCore,
+    routingReason,
     bubbleCount: typeof fact['bubbleCount'] === 'number' && Number.isSafeInteger(fact['bubbleCount'])
       ? Math.max(0, Math.min(32, fact['bubbleCount'] as number))
       : 0,
@@ -587,6 +629,7 @@ export function recordSocialActProposal(
     judgeConfidence: parsed.judge?.confidence ?? null,
     judgeLatencyMs: parsed.judge?.latencyMs ?? null,
     metaDispatch: parsed.metaDispatch ?? null,
+    routing: parsed.routing ?? null,
     capabilityUnknownCount: unknownCapabilityCount(parsed.capability),
     execution: executionPlan
       ? {
@@ -665,6 +708,7 @@ export function recordMetaSocialActShadow(input: {
   taskId?: string;
   threadId?: number;
   observedAt?: number;
+  routing?: SocialActProposal['routing'];
 }): { inserted: boolean; eventId: string } | null {
   if (!validChatId(input.chatId) || !validMessageId(input.messageId)) return null;
   const scope = { visibility: 'chat' as const, chatId: input.chatId };
@@ -699,6 +743,7 @@ export function recordMetaSocialActShadow(input: {
       interrupt: input.interrupt === true,
       ...(boundedText(input.taskId, 160) ? { taskId: boundedText(input.taskId, 160) } : {}),
     },
+    ...(input.routing ? { routing: input.routing } : {}),
     capability: buildHostCapabilitySnapshot({
       scope,
       ...(input.observedAt ? { observedAt: input.observedAt } : {}),
@@ -940,6 +985,7 @@ export function replaySocialActs(options: {
     interrupted: 0,
   };
   const intentCounts: Partial<Record<SocialActIntent, number>> = {};
+  const routingCounts = { fast: 0, deep: 0, unclassified: 0 };
   const intentStatusCounts: Record<string, Partial<Record<SocialActOutcomeStatus, number>>> = {};
   const mediaPurposeCounts: Record<string, number> = {};
   const actualMediaCounts = { stickers: 0, voices: 0, polls: 0, reactions: 0 };
@@ -957,6 +1003,9 @@ export function replaySocialActs(options: {
 
   for (const proposal of proposals) {
     intentCounts[proposal.intent] = (intentCounts[proposal.intent] ?? 0) + 1;
+    if (proposal.routingCore === 'fast') routingCounts.fast += 1;
+    else if (proposal.routingCore === 'deep') routingCounts.deep += 1;
+    else routingCounts.unclassified += 1;
     const outcome = outcomesByMessage.get(proposal.messageId) ?? null;
     // Legacy proposals are recorded before the writer runs, so their bubble
     // count is intentionally zero. The host outcome contains the observed
@@ -1022,6 +1071,7 @@ export function replaySocialActs(options: {
     orphanOutcomes,
     statusCounts,
     intentCounts,
+    routingCounts,
     intentStatusCounts,
     delivery: {
       plannedBubbles,

@@ -23,7 +23,7 @@ vi.mock('../../../src/ai/fallback.js', () => ({ callWithFallback: (...a: unknown
 // The ingress shadow reads the bot's identity so the Frame can tell the model
 // which @name refers to itself; stub it here.
 vi.mock('../../../src/bot/bot.js', () => ({
-  getBotIdentity: () => ({ uid: 8392759490, username: 'hunhebi_bot', nicknames: [] }),
+  getBotIdentity: () => ({ uid: 8392759490, username: 'example_nyat_bot', nicknames: [] }),
   getBotDisplayName: () => '啾咪囝',
 }));
 

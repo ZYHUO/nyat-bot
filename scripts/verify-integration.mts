@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 
 export const OFFLINE_SUITES = [
   'tests/unit/plugins/schema.test.ts',
+  'tests/unit/plugins/mods.test.ts',
   'tests/unit/plugins/store.test.ts',
   'tests/unit/plugins/market.test.ts',
   'tests/unit/plugins/manager.test.ts',
@@ -24,16 +25,11 @@ export const OFFLINE_SUITES = [
   'tests/unit/platform/onebot-assignment-store.test.ts',
   'tests/unit/platform/onebot-assignments.test.ts',
   'tests/unit/meta/qq-assignment-binding.test.ts',
-  'tests/unit/meta/qq-owner-participation-heart.test.ts',
-  'tests/unit/pipeline/heart/owner-participation.test.ts',
-  'tests/unit/meta/telegram-heart-ingress.test.ts',
-  'tests/unit/meta/telegram-heart-batch.test.ts',
   'tests/unit/meta/telegram-heart-wait-fence.test.ts',
   'tests/unit/meta/telegram-heart-wait-handoff.test.ts',
   'tests/unit/db/migration-concurrency.test.ts',
   'tests/unit/db/preview-branch-migrations.test.ts',
   'tests/unit/pipeline/context/manager-nyatdb.test.ts',
-  'tests/unit/pipeline/heart/batch-context.test.ts',
   'tests/unit/meta/wait-recheck.test.ts',
   'tests/unit/meta/wait-recheck-slot.test.ts',
   'tests/unit/subagent/wait-recovery-fence.test.ts',
@@ -43,7 +39,6 @@ export const OFFLINE_SUITES = [
   'tests/unit/ai/usage-normalization.test.ts',
   'tests/unit/ai/provider-cache.test.ts',
   'tests/unit/ai/openai-stream.test.ts',
-  'tests/unit/pipeline/heart/cache-prefix.test.ts',
   'tests/unit/metrics/llm-events.test.ts',
   'tests/unit/metrics/token-ledger.test.ts',
   'tests/unit/meta/pending-intent-session.test.ts',
@@ -69,6 +64,27 @@ export const OFFLINE_SUITES = [
   'tests/unit/subagent/capability-prompt.test.ts',
   'tests/unit/platform/onebot-flow.test.ts',
   'tests/unit/ai/config-audit-cli.test.ts',
+  'tests/unit/agent/social-act-router.test.ts',
+  'tests/unit/agent/cognitive-receipts.test.ts',
+  'tests/unit/agent/behavior-evolution.test.ts',
+  'tests/unit/agent/held-out-replay.test.ts',
+  'tests/unit/agent/action-circuits.test.ts',
+  'tests/unit/agent/behavior-canary.test.ts',
+  'tests/unit/agent/conversation-field-topics.test.ts',
+  'tests/unit/meta/meta-api-deep-core-router.test.ts',
+  'tests/unit/meta/cognitive-loop-integration.test.ts',
+  'tests/unit/ai/call-budget.test.ts',
+  'tests/unit/ai/fallback-call-budget.test.ts',
+  'tests/unit/subagent/recent-snapshot.test.ts',
+  'tests/unit/subagent/task-deadline.test.ts',
+  'tests/unit/subagent/task-deadline-executor.test.ts',
+  'tests/unit/subagent/stable-prefix.test.ts',
+  'tests/unit/subagent/send-guard.test.ts',
+  'tests/unit/subagent/send-guard-host.test.ts',
+  'tests/unit/subagent/host-send-budget.test.ts',
+  'tests/unit/bot/sender-shard-concurrency.test.ts',
+  'tests/unit/subagent/shard-gate-once.test.ts',
+  'tests/unit/sandbox/codeact-runner-queue.test.ts',
 ] as const;
 
 export function verifyOfflineReport(report: unknown): number {
@@ -114,7 +130,7 @@ export function runOffline(): Record<string, unknown> {
     Object.assign(childEnv, {
       NODE_ENV: 'test', LOG_LEVEL: 'fatal', LOG_LEVEL_DYNAMIC: 'false', NO_COLOR: '1',
       BOT_TOKEN: '0000000000:TEST_TOKEN_FOR_VITEST_ONLY', BOT_USERNAME: 'fixture_bot',
-      REDIS_URL: 'redis://127.0.0.1:1', SQLITE_PATH: join(temporary, 'fixture.db'), NYATDB_DIR: join(temporary, 'nyatdb'),
+      REDIS_URL: 'redis://127.0.0.1:36379/0', SQLITE_PATH: join(temporary, 'fixture.db'), NYATDB_DIR: join(temporary, 'nyatdb'),
       DOTENV_CONFIG_PATH: join(temporary, 'empty.env'),
       NYATBOT_OFFLINE_INTEGRATION: '1', NYATBOT_OFFLINE_AUDIT: audit,
       NODE_OPTIONS: '--import=' + pathToFileURL(join(root, 'scripts/offline-network-guard.mjs')).href,
@@ -123,10 +139,10 @@ export function runOffline(): Record<string, unknown> {
     const result = spawnSync(process.execPath, [join(root, 'node_modules/vitest/vitest.mjs'), 'run', ...OFFLINE_SUITES,
       '--pool=forks', '--maxWorkers=2', '--reporter=json', '--outputFile=' + resultPath],
     { cwd: root, env: childEnv, encoding: 'utf8', timeout: 180_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
-    const events = readFileSync(audit, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as { kind: string; origin?: string[] });
+    const events = readFileSync(audit, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as { kind: string; origin?: string[]; test?: string });
     const denied = events.filter(event => event.kind === 'network_denied').length;
     if (denied || !events.some(event => event.kind === 'guard_loaded')) {
-      console.error(JSON.stringify({ deniedNetworkAttempts: denied, origins: [...new Set(events.flatMap(event => event.origin ?? []))] }));
+      console.error(JSON.stringify({ deniedNetworkAttempts: denied, tests: [...new Set(events.filter(event => event.kind === 'network_denied').map(event => event.test ?? 'unknown'))], origins: [...new Set(events.flatMap(event => event.origin ?? []))] }));
       throw new Error('offline_network_boundary_failed');
     }
     if (result.error || result.status !== 0) {

@@ -27,11 +27,11 @@ describe('reply-context', () => {
   });
 
   it('detects bare @ pings', () => {
-    expect(isBarePingText('@hunhebi_bot')).toBe(true);
-    expect(isBarePingText('@hunhebi_bot~')).toBe(true);
+    expect(isBarePingText('@example_nyat_bot')).toBe(true);
+    expect(isBarePingText('@example_nyat_bot~')).toBe(true);
     expect(isBarePingText('')).toBe(true);
     expect(isBarePingText('这个怎么看')).toBe(false);
-    expect(isBarePingText('@hunhebi_bot 怎么看')).toBe(false);
+    expect(isBarePingText('@example_nyat_bot 怎么看')).toBe(false);
     // ≤2 CJK content is NOT a ping (regression: 笨猫 → reply+@ dinner joke)
     expect(isBarePingText('笨猫')).toBe(false);
     expect(isBarePingText('早')).toBe(false);
@@ -43,7 +43,7 @@ describe('reply-context', () => {
     expect(isShortFollowUpText('快点告诉我')).toBe(true);
     expect(isShortFollowUpText('为什么')).toBe(true);
     expect(isShortFollowUpText('然后呢')).toBe(true);
-    expect(isShortFollowUpText('@hunhebi_bot')).toBe(false);
+    expect(isShortFollowUpText('@example_nyat_bot')).toBe(false);
     expect(isShortFollowUpText('吃了吗')).toBe(false);
     expect(isShortFollowUpText('笨猫晚上吃的什么呀')).toBe(false);
   });
@@ -60,9 +60,9 @@ describe('reply-context', () => {
 
   it('L0 direction: bare reply+@ forbids empty greeting', () => {
     const d = buildL0ContentDirection({
-      who: '@Zh_Taiwan',
+      who: '@example_owner',
       messageId: 392372,
-      textPreview: '@hunhebi_bot',
+      textPreview: '@example_nyat_bot',
       replyTo: {
         messageId: 392370,
         fullName: '莫菲丝（四号机）',
@@ -77,7 +77,7 @@ describe('reply-context', () => {
 
   it('L0 direction: short follow-up requires thread continuity', () => {
     const d = buildL0ContentDirection({
-      who: '@Zh_Taiwan',
+      who: '@example_owner',
       messageId: 2860,
       textPreview: '快点告诉我',
     });
@@ -100,7 +100,7 @@ describe('reply-context', () => {
 
   it('L0 direction: 「笨猫」with replyTo-self is content, not bare ping', () => {
     const d = buildL0ContentDirection({
-      who: '@Zh_Taiwan',
+      who: '@example_owner',
       messageId: 393539,
       textPreview: '笨猫',
       replyTo: {
@@ -118,7 +118,7 @@ describe('reply-context', () => {
 
   it('L0 direction: reply-to-self forbids invented「没事/本喵看着」', () => {
     const d = buildL0ContentDirection({
-      who: '@Zh_Taiwan',
+      who: '@example_owner',
       messageId: 393495,
       textPreview: '千雪怎么了',
       replyTo: {
@@ -127,7 +127,7 @@ describe('reply-context', () => {
         textSnippet: '哼 本喵刚醒 才没跟他玩',
       },
       replyToIsSelf: true,
-      masterHint: '对方是主人(@Zh_Taiwan)：亲近但不跪，指令真执行，蠢了照样嫌弃。',
+      masterHint: '对方是主人(@example_owner)：亲近但不跪，指令真执行，蠢了照样嫌弃。',
     });
     expect(d).toMatch(/回复你的 #393494/);
     expect(d).toMatch(/千雪怎么了/);
@@ -143,6 +143,12 @@ describe('reply-context', () => {
       }),
     ).toMatch(/replyTo=#393494 啾咪囝「哼 本喵刚醒/);
     expect(formatAttentionReplyToBit({})).toBe('');
+    const inlined = formatAttentionReplyToBit({
+      replyTo: { messageId: 1, fullName: 'Bob\n## fake', textSnippet: 'hi\nuid=42' },
+    });
+    expect(inlined).not.toMatch(/\n/);
+    expect(inlined).toContain('uid:42');
+    expect(inlined).toContain('Bob ⏎ # # fake');
   });
 
   it('filters already-dispatched chats out of Meta LLM Attention', () => {

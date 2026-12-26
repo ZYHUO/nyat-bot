@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { segmentReply } from '../../../src/pipeline/reply/segmenter.js';
+import { isFactSensitiveReply, originalAuditHash, segmentReply } from '../../../src/pipeline/reply/segmenter.js';
 
 const baseConfig = { periodDropRate: 0, thinMeow: false, enableKaomojiProtection: false };
 
@@ -124,5 +124,65 @@ describe('segmenter content safety', () => {
     const { segments } = segmentReply(`看这个\n${fence}\n完成。`, { ...baseConfig, maxLength: 80, maxSentenceNum: 10 });
     expect(segments.filter(segment => segment.includes('```'))).toHaveLength(1);
     expect(segments.join('\n')).toContain(fence);
+  });
+});
+
+describe('fact-safe humanizer', () => {
+  it('flags numbers, prices, code, links, commands and conditional qualifiers as fact-sensitive', () => {
+    for (const text of ['100（含税）', '仅测试环境可用', '先备份再删除', '`rm -rf`', 'https://example.com', '价格 199 元', '端口 3000']) {
+      expect(isFactSensitiveReply(text), text).toBe(true);
+    }
+    expect(isFactSensitiveReply('笑死 这也太离谱了')).toBe(false);
+  });
+
+  it('keeps parenthesised facts intact instead of deleting bracketed Chinese', () => {
+    for (const text of ['价格是 100（含税）', '这个只在（仅测试环境）生效', '操作顺序（先备份再删除）']) {
+      const out = segmentReply(text, { ...baseConfig, thinMeow: true }).segments.join('');
+      expect(out).toContain(text.includes('100') ? '100（含税）' : text.includes('仅测试环境') ? '（仅测试环境）' : '（先备份再删除）');
+    }
+  });
+
+  it('does not apply humanizing transforms to task replies and reports humanized=false', () => {
+    const text = '配置 v1.2.3 的端口是 3000。';
+    const out = segmentReply(text, { periodDropRate: 1, thinMeow: true });
+    expect(out.humanized).toBe(false);
+    expect(out.segments).toEqual([text]);
+    expect(out.segments.join('')).toContain('v1.2.3');
+    expect(out.segments.join('')).toContain('3000');
+    expect(out.segments.join('')).toContain('。');
+    expect(segmentReply(text, { periodDropRate: 1, thinMeow: true }).segments).toEqual(out.segments);
+  });
+
+  it('keeps sentence punctuation on each fact-safe bubble', () => {
+    const text = '先备份数据库。然后重启服务。';
+    const out = segmentReply(text, { periodDropRate: 1, thinMeow: true });
+    expect(out.humanized).toBe(false);
+    expect(out.segments).toEqual(['先备份数据库。', '然后重启服务。']);
+  });
+
+  it('drops only decorative bracket tags in pure chit-chat', () => {
+    const out = segmentReply('好耶（小声）', { ...baseConfig, thinMeow: false });
+    expect(out.humanized).toBe(true);
+    expect(out.segments.join('')).toBe('好耶');
+    const kept = segmentReply('好耶（明天再说）', { ...baseConfig, thinMeow: false });
+    expect(kept.segments.join('')).toContain('（明天再说）');
+  });
+
+  it('punctuation cleanup is deterministic and never rewrites internal commas', () => {
+    const text = '确实，挺好，下次还来。';
+    const a = segmentReply(text, { periodDropRate: 0.9, thinMeow: false });
+    const b = segmentReply(text, { periodDropRate: 0.9, thinMeow: false });
+    expect(a.segments).toEqual(b.segments);
+    const joined = a.segments.join('');
+    expect(joined).not.toContain('。');
+    expect(joined).toContain('，');
+  });
+
+  it('records the original text hash so humanized output stays auditable', () => {
+    const text = '笑死（小声）';
+    const out = segmentReply(text, baseConfig);
+    expect(out.originalText).toBe(text);
+    expect(out.originalHash).toBe(originalAuditHash(text));
+    expect(out.originalHash).toHaveLength(64);
   });
 });

@@ -4,6 +4,8 @@ import type { PendingIntentRef } from './pending-intent.js';
 // META_L0_COALESCE_MS in Attention.flush (quiet window), NOT TIMING_TALK_VALUE
 // / gate wait. Gate wait would drop mid-burst messages from Attention.
 // L1/L2: continue → Attention; wait → WAIT + delayed reconsideration; no_action → silence.
+// META_TIMING_DECISION_OWNER_ENABLED 开启后，这里只记录输入/取消直接消息的旧 WAIT；
+// 是否允许派发完全由 dispatch-gate.ts 在 CodeAct 派发前裁决一次。
 //
 // META_DEFER_ENABLED 开启后，canDefer=true 传给 runTimingGate，让 gate 的
 // 冷却/talk-value 短路层产出 deferOnly 决策。deferOnly 由 scheduleMetaDeferReeval
@@ -38,6 +40,7 @@ export type MetaTimingVerdict = 'allow' | 'silence';
 
 export interface MetaWaitAnchor {
   pendingIntent?: PendingIntentRef;
+  dispatchDecision?: import('./dispatch-decision.js').MetaDispatchDecision;
   messageThreadId?: number;
   chatId: number;
   layer: AttentionLayer;
@@ -116,7 +119,7 @@ export interface MetaWaitResume {
 
 /** A claimed timer permits reconsideration, never an unconditional reply. */
 export async function resumeMetaWaitAttention(chatId: number, resume: MetaWaitResume = {}): Promise<boolean> {
-  if (!env().META_SUBAGENT_ENABLED || !env().TIMING_GATE_ENABLED) return false;
+  if (!env().TIMING_GATE_ENABLED) return false;
   await flushHeldAnchors();
   const anchor = await takeMetaWaitAnchor(chatId, resume.waitGeneration);
   if (!anchor) return false;
@@ -157,6 +160,7 @@ function stubJudge(isDirect: boolean): JudgeResult {
  * META_DEFER_ENABLED 开启时传 canDefer=true 给 gate，让冷却/talk-value 短路层
  * 产出 deferOnly 决策（延迟重评而非永久丢弃），并对齐老版 pipeline 的
  * continuation 免检、talk-value 频率门控。关闭时保持旧行为（canDefer=false）。
+ * META_TIMING_DECISION_OWNER_ENABLED 开启时不再做前置裁决，避免与 dispatch gate 重复。
  */
 export async function evaluateMetaTiming(opts: {
   chatId: number;
@@ -177,6 +181,19 @@ export async function evaluateMetaTiming(opts: {
   }
 
   const { chatId, formatted, isDirect, layer, directKind } = opts;
+  if (e.META_TIMING_DECISION_OWNER_ENABLED) {
+    if (!opts.waitResume) {
+      void recordUserMessage(chatId).catch(() => {});
+      if (isDirect || layer === 'L0') {
+        try {
+          await cancelWaitForScope(chatId, formatted.messageThreadId);
+        } catch {
+          /* non-critical */
+        }
+      }
+    }
+    return { verdict: 'allow', reason: 'dispatch_gate_owns_decision' };
+  }
   const deferEnabled = !!e.META_DEFER_ENABLED;
   const deferCount = opts.deferCount ?? 0;
 

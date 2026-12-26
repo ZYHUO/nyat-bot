@@ -7,7 +7,7 @@ import {
 
 describe('permissions helpers', () => {
   it('normalizes minus signs and spaces', () => {
-    expect(normalizeGroupIdInput(' －100 3579270814 ')).toBe('-1003579270814');
+    expect(normalizeGroupIdInput(' －100 1234567890 ')).toBe('-1001234567890');
   });
 
   it('marks stale result when chat id changes', () => {

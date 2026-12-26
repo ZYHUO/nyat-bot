@@ -50,7 +50,7 @@ vi.mock('../../../src/bot/bot.js', () => ({
     },
   }),
   getBotUid: () => 999,
-  getBotUsername: () => 'hunhebi_bot',
+  getBotUsername: () => 'example_nyat_bot',
 }));
 
 const collectConversationField = vi.fn();
@@ -70,7 +70,7 @@ beforeEach(() => {
   collectConversationField.mockReset();
 });
 
-const CHAT = -1003184176508;
+const CHAT = -1001000000002;
 const JOINER = 8901282297;
 
 function msg(over: Record<string, unknown> = {}) {

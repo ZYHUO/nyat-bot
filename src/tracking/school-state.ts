@@ -13,6 +13,7 @@ import { env } from '../env.js';
 import { getDb } from '../db/sqlite.js';
 import { logger } from '../shared/logger.js';
 import { daySchedule } from './life-state.js';
+import { beijingClock, beijingDateKey } from '../shared/beijing-time.js';
 
 export type SchoolPhase =
   | 'before_school'
@@ -198,14 +199,14 @@ function getOverride(bjDate: string): SchoolOverride | undefined {
   }
 }
 
-/** 北京时间分解(UTC+8 固定) */
+/** 北京时间分解（UTC+8 固定，不依赖宿主 TZ） */
 function beijing(now: Date): { date: string; dow: number; minutes: number; month: number } {
-  const bj = new Date(now.getTime() + 8 * 3600_000);
+  const clock = beijingClock(now);
   return {
-    date: bj.toISOString().slice(0, 10),
-    dow: bj.getUTCDay(),
-    minutes: bj.getUTCHours() * 60 + bj.getUTCMinutes(),
-    month: bj.getUTCMonth() + 1,
+    date: beijingDateKey(now),
+    dow: clock.dow,
+    minutes: clock.hour * 60 + clock.minute,
+    month: clock.m,
   };
 }
 

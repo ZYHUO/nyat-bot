@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // host art 命名空间：异步自动送达（默认）画+发不绑单轮预算；autoSend:false 同步拿路径。
 // artist/sender/沙盒全 mock——验证的是接线（keepalive、sendPhoto 参数、翻车说明、限次）。
 
-const GROUP = -1002450361141;
+const GROUP = -1001000000011;
 
 const drawArtworkMock = vi.fn();
 // This ordinary-task fixture has no owner assignment; durable grant behavior
@@ -42,7 +42,7 @@ vi.mock('../../../src/meta/answered.js', () => ({
 }));
 
 const envBase: Record<string, unknown> = {
-  MASTER_UID: 6251541967,
+  MASTER_UID: 1000000001,
   CODEACT_BANNED_WORDS: [],
   POST_TASK_WINDOW_ENABLED: false,
   MEMORY_CROSS_CONTEXT_ENABLED: false,

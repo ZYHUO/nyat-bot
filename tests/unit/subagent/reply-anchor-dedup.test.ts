@@ -46,9 +46,40 @@ vi.mock('../../../src/meta/answered.js', () => ({ markMessageAnswered: vi.fn(asy
 const { createHostApi } = await import('../../../src/subagent/host-api.js');
 
 describe('duplicate reply anchors within one task', () => {
+  it('keeps the repeat gate on a retry after the first attempt was vetoed', async () => {
+    const { answeredTimestamps } = await import('../../../src/meta/answered.js');
+    const now = Math.floor(Date.now() / 1000);
+    vi.mocked(answeredTimestamps).mockResolvedValueOnce([now - 12, now - 1]).mockResolvedValueOnce([now - 12, now - 1]);
+    sendMessage.mockClear();
+    const host = createHostApi(-100, { onEnd: () => {}, defaultReplyTo: 111, taskId: 'retry' });
+    await expect(host.telegram.sendText('first attempt')).rejects.toThrow('连着回同一条');
+    await expect(host.telegram.sendText('next attempt')).rejects.toThrow('连着回同一条');
+    expect(sendMessage).not.toHaveBeenCalled();
+    await host.telegram.sendText('after the window');
+    expect(sendMessage.mock.calls.map(call => call[2])).toEqual([111]);
+  });
+
+  it('does not let a concurrent request pass an undecided anchor gate unquoted', async () => {
+    const { answeredTimestamps } = await import('../../../src/meta/answered.js');
+    const pending = Promise.withResolvers<number[]>();
+    vi.mocked(answeredTimestamps).mockReset().mockResolvedValue([]).mockReturnValueOnce(pending.promise);
+    sendMessage.mockClear();
+    const host = createHostApi(-100, { onEnd: () => {}, defaultReplyTo: 111, taskId: 'race' });
+    const first = host.telegram.sendText('original');
+    try {
+      await vi.waitFor(() => expect(answeredTimestamps).toHaveBeenCalled());
+      await expect(host.telegram.sendText('concurrent')).rejects.toThrow('reply_anchor_pending');
+      expect(sendMessage).not.toHaveBeenCalled();
+    } finally {
+      pending.resolve([]);
+      await first;
+    }
+    expect(sendMessage.mock.calls.map(call => call[2])).toEqual([111]);
+  });
+
   it('quotes the message once, then drops the repeated anchor', async () => {
     sendMessage.mockClear();
-    const host = createHostApi(-1003184176508, {
+    const host = createHostApi(-1001000000002, {
       onEnd: () => {},
       defaultReplyTo: 265827,
       quoteIds: [265827],
@@ -56,7 +87,7 @@ describe('duplicate reply anchors within one task', () => {
     });
     // maxTextSends defaults to 2 — the production case used 3, so raise it to
     // reproduce the actual shape rather than tripping the cap first.
-    const host3 = createHostApi(-1003184176508, {
+    const host3 = createHostApi(-1001000000002, {
       onEnd: () => {},
       defaultReplyTo: 265827,
       quoteIds: [265827],
@@ -74,7 +105,7 @@ describe('duplicate reply anchors within one task', () => {
 
   it('still honours distinct anchors for a real burst (different people)', async () => {
     sendMessage.mockClear();
-    const host = createHostApi(-1003184176508, {
+    const host = createHostApi(-1001000000002, {
       onEnd: () => {},
       quoteIds: [111, 222],
       taskId: 't2',

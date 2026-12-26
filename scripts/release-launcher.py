@@ -33,6 +33,8 @@ def main():
     os.environ['NYAT_RELEASE_ID'] = release.name
     os.environ['READINESS_ENABLED'] = 'true'
     os.environ['NODE_ENV'] = 'production'
+    # Second line of defence for host-local formatting; app code uses explicit Beijing helpers.
+    os.environ['TZ'] = 'Asia/Shanghai'
     os.execv(str(node), [str(node), str(release / 'dist/index.js')])
 
 

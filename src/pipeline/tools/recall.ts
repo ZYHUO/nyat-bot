@@ -7,6 +7,7 @@
 // retrieveSemantic 更 directed。返回格式化片段供写手参考。
 
 import { searchMemory } from '../../memory/chroma.js';
+import { beijingDateKey } from '../../shared/beijing-time.js';
 
 /**
  * 语义检索本群长期记忆,返回格式化片段。
@@ -23,7 +24,8 @@ export async function executeRecall(chatId: number, query: string, topK = 8): Pr
   for (const m of results) {
     const who = m.fullName || m.username || '某人';
     const text = (m.textContent || m.captionContent || '').replace(/\s+/g, ' ').trim().slice(0, 140);
-    const date = new Date((m.timestamp ?? 0) * 1000).toISOString().slice(0, 10);
+    // 模型看到的时间统一为北京日（与上下文时间戳同源）。
+    const date = beijingDateKey((m.timestamp ?? 0) * 1000);
     const score = typeof m.score === 'number' ? ` (相关度${m.score.toFixed(2)})` : '';
     out += `- ${date} ${who}:${text}${score}\n`;
   }

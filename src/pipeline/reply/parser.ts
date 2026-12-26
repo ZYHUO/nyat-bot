@@ -4,6 +4,7 @@
 
 import { z } from 'zod';
 import { logger } from '../../shared/logger.js';
+import { logTextMeta } from '../../shared/log-text.js';
 import { ALLOWED_INTENTS } from '../../knowledge/sticker/types.js';
 import type { StickerIntent } from '../../knowledge/sticker/types.js';
 import { normalizeReactionEmoji } from './reaction-emoji.js';
@@ -359,7 +360,7 @@ function parseSingleReply(trimmed: string, fallbackMessageId: number): ParsedRep
   // (stepfun 偶发 —— prompt 里贴了完整 schema,模型有时复制它而非产出实例)。
   // 绝不把 schema 当纯文本发给用户 → 降级沉默 + warn 留痕。
   if (looksLikeReplySchema(trimmed)) {
-    logger.warn({ rawHead: trimmed.slice(0, 120) }, 'AI regurgitated the reply schema — degrading to silent');
+    logger.warn({ ...logTextMeta(trimmed, 120) }, 'AI regurgitated the reply schema — degrading to silent');
     return { action: 'silent', replyContent: '', targetMessageId: fallbackMessageId };
   }
 
@@ -367,7 +368,7 @@ function parseSingleReply(trimmed: string, fallbackMessageId: number): ParsedRep
   // kimi-k3 经 newapi 偶发 —— "Let me look at the context…" / "Let me think about this…"
   // 这类文本绝不该发到群里 → 降级沉默 + warn 留痕。
   if (looksLikeChainOfThought(trimmed)) {
-    logger.warn({ rawHead: trimmed.slice(0, 120) }, 'AI leaked chain-of-thought as reply — degrading to silent');
+    logger.warn({ ...logTextMeta(trimmed, 120) }, 'AI leaked chain-of-thought as reply — degrading to silent');
     return { action: 'silent', replyContent: '', targetMessageId: fallbackMessageId };
   }
 
@@ -384,7 +385,7 @@ function parseSingleReply(trimmed: string, fallbackMessageId: number): ParsedRep
   // 带 rawHead：这一处原来只有一个字符串，"为什么没解析成 reply JSON" 看不出来。
   // 2026-09-21 起统一：解析类失败必须带原始输出（distiller / dreaming / 四处 cron 之后
   // 的第五、六处）。
-  logger.debug({ rawHead: trimmed.slice(0, 200) }, 'Using plain text fallback for AI response');
+  logger.debug({ ...logTextMeta(trimmed, 200) }, 'Using plain text fallback for AI response');
   return {
     replyContent: normalizeWhitespace(trimmed),
     targetMessageId: fallbackMessageId,

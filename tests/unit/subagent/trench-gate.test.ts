@@ -98,7 +98,7 @@ describe('L1 沟壁 · 发送前硬闸', () => {
 
   it('DM 不受群预算限制', async () => {
     budgetState.allowed = false;
-    await host(6251541967).telegram.sendText('主人怎么啦');
+    await host(1000000001).telegram.sendText('主人怎么啦');
     expect(sendMessage).toHaveBeenCalledTimes(1);
   });
 

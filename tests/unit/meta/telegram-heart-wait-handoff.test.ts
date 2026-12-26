@@ -12,7 +12,7 @@ const f = vi.hoisted(() => ({ db: undefined as unknown as Database.Database, pol
 }));
 vi.mock('../../../src/env.js', () => ({ env: () => f.config }));
 vi.mock('../../../src/db/sqlite.js', () => ({ getDb: () => f.db }));
-vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: f.counter }));
+vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: f.counter, observeHistogram: vi.fn() }));
 vi.mock('../../../src/meta/answered.js', () => ({ isMessageAnswered: f.answered }));
 vi.mock('../../../src/meta/pending-intent.js', () => ({ inspectPendingIntent: f.inspect, pendingIntentForEvent: f.binding }));
 vi.mock('../../../src/meta/flags.js', () => ({ isTelegramHeartBatchChat: () => true }));

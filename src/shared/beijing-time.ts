@@ -17,6 +17,66 @@ export type DayPeriod =
   | '晚上'
   | '深夜';
 
+/** 北京日期键 `YYYY-MM-DD`（不依赖宿主 TZ）。跨日口径统一用它，不用 `toISOString()`。 */
+export function beijingDateKey(now: Date | number = new Date()): string {
+  const d = typeof now === 'number' ? new Date(now) : now;
+  return d.toLocaleDateString('en-CA', { timeZone: BEIJING_TZ });
+}
+
+export interface BeijingClock {
+  y: number;
+  m: number;
+  d: number;
+  hour: number;
+  minute: number;
+  /** 0=周日 .. 6=周六（按北京日期计算，与宿主 TZ 无关）。 */
+  dow: number;
+}
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : String(n);
+}
+
+/** 北京时间分解（年/月/日/时/分/星期）。 */
+export function beijingClock(now: Date | number = new Date()): BeijingClock {
+  const d = typeof now === 'number' ? new Date(now) : now;
+  const [y, m, day] = beijingDateKey(d).split('-').map(Number) as [number, number, number];
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: BEIJING_TZ,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(d);
+  const num = (type: 'hour' | 'minute'): number => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  return {
+    y,
+    m,
+    d: day,
+    hour: num('hour') % 24,
+    minute: num('minute'),
+    dow: new Date(Date.UTC(y, m - 1, day)).getUTCDay(),
+  };
+}
+
+/** 给定时刻所在北京日的 00:00:00（unix 秒）。 */
+export function beijingDayStartSec(now: Date | number = new Date()): number {
+  const { y, m, d } = beijingClock(now);
+  // 北京固定 UTC+8，无夏令时。
+  return Date.UTC(y, m - 1, d) / 1000 - 8 * 3600;
+}
+
+/** unix 秒 → 北京 `MM-DD HH:mm`（与 slim 上下文同格式）。 */
+export function formatBeijingTimestamp(tsSec: number): string {
+  const { m, d, hour, minute } = beijingClock(tsSec * 1000);
+  return `${pad2(m)}-${pad2(d)} ${pad2(hour)}:${pad2(minute)}`;
+}
+
+/** unix 秒 → 北京 `HH:mm`。 */
+export function formatBeijingClock(tsSec: number): string {
+  const { hour, minute } = beijingClock(tsSec * 1000);
+  return `${pad2(hour)}:${pad2(minute)}`;
+}
+
 /** 北京时间小时 0–23 */
 export function beijingHour(now: Date = new Date()): number {
   const h = Number(
@@ -104,16 +164,8 @@ const SOLAR_TERMS: Record<number, Record<string, string>> = {
 };
 
 function beijingYMD(now: Date): { y: number; m: number; d: number } {
-  const [y, m, d] = now
-    .toLocaleDateString('en-CA', {
-      timeZone: BEIJING_TZ,
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric',
-    })
-    .split('-')
-    .map(Number);
-  return { y: y!, m: m!, d: d! };
+  const { y, m, d } = beijingClock(now);
+  return { y, m, d };
 }
 
 function festivalNames(y: number, m: number, d: number): string[] {

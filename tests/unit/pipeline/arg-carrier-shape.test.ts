@@ -24,7 +24,7 @@ let profile: Record<string, unknown> | undefined;
 let recentContext: Array<{ role: string; textContent: string; isBot: boolean; messageId: number; uid: number }> = [];
 
 vi.mock('../../../src/env.js', () => ({
-  env: () => ({ BOT_DELEGATION_ENABLED: true, BOT_DELEGATION_COOLDOWN_SEC: 60, BOT_NICKNAMES: ['本喵'], BOT_USERNAME: 'hunhebi_bot' }),
+  env: () => ({ BOT_DELEGATION_ENABLED: true, BOT_DELEGATION_COOLDOWN_SEC: 60, BOT_NICKNAMES: ['本喵'], BOT_USERNAME: 'example_nyat_bot' }),
 }));
 vi.mock('../../../src/shared/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() } }));
 vi.mock('../../../src/db/redis.js', () => ({ getRedis: () => redisMock }));
@@ -53,14 +53,14 @@ function human(text: string) {
 
 beforeEach(() => {
   store.clear();
-  profile = { usage_syntax: '/geo <IP或域名>', command: '/geo', bot: 'uzumaru_geoip_bot' };
+  profile = { usage_syntax: '/geo <IP或域名>', command: '/geo', bot: 'example_geoip_bot' };
   recentContext = [];
 });
 
 describe('arg-carrier 按占位形状判', () => {
   it('① 只有中文闲聊、没有 IP/域名 → 判为没带参（闸该拦）', async () => {
     recentContext = [human('哈哈哈哈太草了'), human('今天天气不错啊兄弟们'), human('刚下班累死了')];
-    const res = await tryDelegateCommand(-100, 'uzumaru_geoip_bot', '/geo', '');
+    const res = await tryDelegateCommand(-100, 'example_geoip_bot', '/geo', '');
     expect(res.text).toContain('这个命令要带参数');
     expect(res.text).toContain('别自己编一个填进去');
     expect(res.sent).toBe(false);
@@ -68,13 +68,13 @@ describe('arg-carrier 按占位形状判', () => {
 
   it('② 上下文里有 IP → 放行（人类确实带了）', async () => {
     recentContext = [human('8.8.8.8')];
-    const res = await tryDelegateCommand(-100, 'uzumaru_geoip_bot', '/geo', '');
+    const res = await tryDelegateCommand(-100, 'example_geoip_bot', '/geo', '');
     expect(res.text).not.toContain('这个命令要带参数');
   });
 
   it('③ 上下文里有域名 → 放行', async () => {
     recentContext = [human('example.com')];
-    const res = await tryDelegateCommand(-100, 'uzumaru_geoip_bot', '/geo', '');
+    const res = await tryDelegateCommand(-100, 'example_geoip_bot', '/geo', '');
     expect(res.text).not.toContain('这个命令要带参数');
   });
 
@@ -83,7 +83,7 @@ describe('arg-carrier 按占位形状判', () => {
     recentContext = [];
     const orig = await import('../../../src/pipeline/context/manager.js');
     void orig;
-    const res = await tryDelegateCommand(-100, 'uzumaru_geoip_bot', '/geo', '');
+    const res = await tryDelegateCommand(-100, 'example_geoip_bot', '/geo', '');
     // 空上下文不是"读不到"，是"没人说话"→ 该拦
     expect(res.text).toContain('这个命令要带参数');
   });

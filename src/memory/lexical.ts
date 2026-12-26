@@ -83,12 +83,16 @@ export function insertLexicalBatch(
  */
 export function deleteLexical(db: Database, chromaIds: string[]): number {
   if (chromaIds.length === 0) return 0;
-  const del = db.prepare('DELETE FROM memory_fts WHERE chroma_id = ?');
+  let deleted = 0;
   const tx = db.transaction((ids: string[]) => {
-    for (const id of ids) del.run(id);
+    for (let offset = 0; offset < ids.length; offset += 100) {
+      const chunk = ids.slice(offset, offset + 100);
+      const del = db.prepare(`DELETE FROM memory_fts WHERE chroma_id IN (${chunk.map(() => '?').join(',')})`);
+      deleted += del.run(...chunk).changes;
+    }
   });
   tx(chromaIds);
-  return chromaIds.length;
+  return deleted;
 }
 
 /** BM25 检索,返回按相关度升序的 chroma_id(FTS5 rank 越小越相关)。 */

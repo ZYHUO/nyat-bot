@@ -14,7 +14,7 @@ const state = vi.hoisted(() => ({
 vi.mock('../../../src/env.js', () => ({ env: () => state.config }));
 vi.mock('../../../src/db/sqlite.js', () => ({ getDb: () => db }));
 vi.mock('../../../src/shared/logger.js', () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
-vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn() }));
+vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn(), observeHistogram: vi.fn() }));
 vi.mock('@qdrant/js-client-rest', () => ({ QdrantClient: class {
   getCollections = async () => ({ collections: [{ name: 'owner-recall-test' }] });
   createPayloadIndex = async () => ({});

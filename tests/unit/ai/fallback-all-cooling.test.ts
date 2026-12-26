@@ -17,8 +17,9 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { callModelMock, isCoolingDownMock, remainingMock, loggerMock } = vi.hoisted(() => ({
+const { callModelMock, isCoolingDownMock, remainingMock, recordFailureMock, loggerMock } = vi.hoisted(() => ({
   callModelMock: vi.fn(),
+  recordFailureMock: vi.fn(async () => false),
   isCoolingDownMock: vi.fn(async (): Promise<boolean> => false),
   remainingMock: vi.fn(async (): Promise<number> => 0),
   loggerMock: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() },
@@ -34,7 +35,7 @@ vi.mock('../../../src/ai/cooldown.js', () => ({
     isCoolingDown = isCoolingDownMock;
     setCooldown = async (): Promise<void> => {};
     recordSuccess = async (): Promise<void> => {};
-    recordFailure = async (): Promise<boolean> => false;
+    recordFailure = recordFailureMock;
     getRemainingSeconds = remainingMock;
   },
 }));
@@ -49,6 +50,7 @@ const opts = { usage: 'heart', messages: [{ role: 'user' as const, content: 'hi'
 
 beforeEach(() => {
   callModelMock.mockReset();
+  recordFailureMock.mockClear();
   isCoolingDownMock.mockReset();
   isCoolingDownMock.mockResolvedValue(false);
   remainingMock.mockReset();
@@ -127,6 +129,32 @@ describe('全候选被冷却跳过', () => {
       remainingMock.mockResolvedValue(5);
       await expect(callWithFallback({ ...opts, maxTimeoutMs: 8000 })).rejects.toThrow(/cooling down/i);
       expect(callModelMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps the provider error when failure accounting rejects after the cooldown wait', async () => {
+      isCoolingDownMock.mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(false).mockResolvedValue(true);
+      remainingMock.mockResolvedValue(1);
+      const failure = new Error('provider offline');
+      callModelMock.mockRejectedValueOnce(failure);
+      recordFailureMock.mockRejectedValueOnce(new Error('redis offline'));
+      const outcome = callWithFallback(opts).catch(error => error);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(await outcome).toBe(failure);
+      expect(recordFailureMock).toHaveBeenCalledOnce();
+      expect(callModelMock).toHaveBeenCalledOnce();
+    });
+
+    it('classifies an empty response after cooldown as an attempted provider failure', async () => {
+      isCoolingDownMock.mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(false).mockResolvedValue(true);
+      remainingMock.mockResolvedValue(1);
+      callModelMock.mockResolvedValueOnce({ content: ' ', label: 'primary', model: 'primary-model' });
+      const outcome = callWithFallback(opts).catch(error => error);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(await outcome).toMatchObject({ code: 'AI_EMPTY' });
+      expect(recordFailureMock).toHaveBeenCalledWith('primary-model', 'AI_EMPTY');
+      expect(callModelMock).toHaveBeenCalledOnce();
     });
 
     it('⑥f 后台批任务用 waitIfCooling 覆盖"带 maxTimeoutMs 就不等"', async () => {

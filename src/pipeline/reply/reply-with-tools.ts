@@ -99,6 +99,7 @@ export async function generateReplyWithTools(input: ReplyWithToolsInput): Promis
         messages: input.messages as Parameters<typeof generateText>[0]['messages'],
         tools,
         maxSteps,
+        maxRetries: 0,
         // round 6（新 goal）：**label.temperature 优先于一切**。
         //
         // 2026-09-22 线上实测：`/checkin` 走合并写手 → dshkimi 报

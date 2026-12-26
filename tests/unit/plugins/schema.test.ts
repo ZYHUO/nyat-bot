@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  installedStateSchema, marketIndexSchema, pluginBundleSchema, pluginManifestSchema,
+  installedStateSchema, marketIndexSchema, modBundleSchema, pluginBundleSchema, pluginManifestSchema,
 } from '../../../src/plugins/schema.js';
 
 const skill = {
@@ -29,6 +29,15 @@ function manifest(overrides: Record<string, unknown> = {}) {
 function bundle(overrides: Record<string, unknown> = {}) {
   return { schemaVersion: 1 as const, manifest: manifest(), ...overrides };
 }
+
+describe('mod package schema', () => {
+  it('accepts a mod manifest with optional permissions and embedded skills', () => {
+    const parsed = modBundleSchema.parse(bundle({ manifest: { ...manifest(), type: 'mod', permissions: undefined } }));
+    expect(parsed.manifest.type).toBe('mod');
+    expect(parsed.manifest.permissions).toBeUndefined();
+    expect(parsed.manifest.skills).toHaveLength(1);
+  });
+});
 
 describe('plugin package schema', () => {
   it('accepts a data-only skill bundle and normalizes defaults', () => {

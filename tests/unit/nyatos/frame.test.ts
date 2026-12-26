@@ -176,13 +176,13 @@ describe('identity and addressee facts (measured 2026-09-18)', () => {
       trigger: msg() as never,
       recent: [msg() as never],
       botUid: 8392759490,
-      botUsername: 'hunhebi_bot',
+      botUsername: 'example_nyat_bot',
       botDisplayName: '啾咪囝',
     });
-    expect(frame.identity).toMatchObject({ uid: 8392759490, username: 'hunhebi_bot', displayName: '啾咪囝' });
+    expect(frame.identity).toMatchObject({ uid: 8392759490, username: 'example_nyat_bot', displayName: '啾咪囝' });
     const text = m.renderFrame(frame);
     expect(text).toContain('[你是谁]');
-    expect(text).toContain('@hunhebi_bot');
+    expect(text).toContain('@example_nyat_bot');
     expect(text).toContain('啾咪囝');
   });
 
@@ -193,7 +193,7 @@ describe('identity and addressee facts (measured 2026-09-18)', () => {
       trigger: msg({ textContent: '@xiaolin 你那个脚本能发我吗' }) as never,
       recent: [msg() as never],
       botUid: 8392759490,
-      botUsername: 'hunhebi_bot',
+      botUsername: 'example_nyat_bot',
     });
     expect(frame.addressedToOthers).toEqual({ handle: '@xiaolin' });
     expect(m.renderFrame(frame)).toContain('不是问你');
@@ -203,10 +203,10 @@ describe('identity and addressee facts (measured 2026-09-18)', () => {
     const m = await load();
     const frame = await m.buildFrame({
       scope: { visibility: 'chat', chatId: -100 },
-      trigger: msg({ textContent: '@hunhebi_bot 在吗' }) as never,
+      trigger: msg({ textContent: '@example_nyat_bot 在吗' }) as never,
       recent: [msg() as never],
       botUid: 8392759490,
-      botUsername: 'hunhebi_bot',
+      botUsername: 'example_nyat_bot',
     });
     expect(frame.addressedToOthers).toBeUndefined();
   });
@@ -218,7 +218,7 @@ describe('identity and addressee facts (measured 2026-09-18)', () => {
       trigger: msg({ replyTo: { uid: 555, messageId: 1 } }) as never,
       recent: [msg() as never],
       botUid: 8392759490,
-      botUsername: 'hunhebi_bot',
+      botUsername: 'example_nyat_bot',
     });
     expect(frame.addressedToOthers).toBeDefined();
   });
@@ -261,7 +261,7 @@ describe('who-talks-to-whom (measured 2026-09-18)', () => {
       trigger: msg() as never,
       recent: [msg() as never],
       botUid: 8392759490,
-      botUsername: 'hunhebi_bot',
+      botUsername: 'example_nyat_bot',
       botDisplayName: '啾咪囝',
     });
     const text = m.renderFrame(frame);
@@ -298,7 +298,7 @@ describe('who-talks-to-whom (measured 2026-09-18)', () => {
       trigger: msg() as never,
       recent: [msg() as never],
       botUid: 8392759490,
-      botUsername: 'hunhebi_bot',
+      botUsername: 'example_nyat_bot',
       botDisplayName: '啾咪囝',
     });
     const text = m.renderFrame(frame);

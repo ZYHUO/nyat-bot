@@ -74,16 +74,13 @@ vi.mock('../../../src/tracking/sleep-queue.js', () => ({
   ]),
 }));
 
-const appendPending = vi.fn(async () => ({ count: 1, firstPendingAt: 0 }));
-vi.mock('../../../src/pipeline/turn/buffer.js', () => ({
-  appendPending: (...a: unknown[]) => appendPending(...a),
+const ingest = vi.fn(async () => ({}));
+vi.mock('../../../src/meta/attention.js', () => ({
+  getAttentionAccumulator: () => ({ ingestAsync: ingest }),
 }));
-const scheduleTurn = vi.fn(async () => {});
-vi.mock('../../../src/queue/turn-scheduler.js', () => ({
-  scheduleTurn: (...a: unknown[]) => scheduleTurn(...a),
+vi.mock('../../../src/pipeline/formatter.js', () => ({
+  formatMessage: () => ({ textContent: 'sleep catch-up' }),
 }));
-let actorChat = true;
-vi.mock('../../../src/pipeline/turn/flags.js', () => ({ isTurnActorChat: () => actorChat }));
 vi.mock('../../../src/pipeline/turn/proactive-turn.js', () => ({
   generatePersonaProactiveText: vi.fn(async () => null),
 }));
@@ -118,6 +115,8 @@ const { _resetBedtimeShifts, effectiveSleepMin, daySchedule } = await import(
 );
 
 const NOW_SEC = Math.floor(Date.now() / 1000);
+const BEDTIME_NOW = new Date('2026-06-12T15:30:00Z'); // 23:30 BJT
+const MORNING_NOW = new Date('2026-06-12T00:00:00Z'); // 08:00 BJT
 
 beforeEach(() => {
   store.clear();
@@ -126,7 +125,6 @@ beforeEach(() => {
   activeGroups = [];
   queues = [];
   phase = 'awake';
-  actorChat = true;
   envValues['SLEEP_SCHEDULE_ENABLED'] = true;
   envValues['SLEEP_ANNOUNCE_ENABLED'] = true;
   envValues['SLEEP_BEDTIME_GUARD_ENABLED'] = false;
@@ -157,7 +155,7 @@ describe('runSleepCycle', () => {
     activeGroups = [-100, -200];
     lastTsByChat.set(-100, NOW_SEC - 300);       // 活跃 → 发
     lastTsByChat.set(-200, NOW_SEC - 5 * 3600);  // 沉默 → 跳过
-    await runSleepCycle();
+    await runSleepCycle(BEDTIME_NOW);
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(sendMessage.mock.calls[0]![0]).toBe(-100);
     expect(addAssistant).toHaveBeenCalledTimes(1);
@@ -165,7 +163,7 @@ describe('runSleepCycle', () => {
     // nap 算 awake:夜睡转午睡不应触发"起床"边沿
     sendMessage.mockClear();
     phase = 'nap';
-    await runSleepCycle();
+    await runSleepCycle(new Date('2026-06-12T05:30:00Z')); // 13:30 BJT
     // asleep→awake 边沿会发早安 —— 但这里是真实语义:nap 时段在白天,
     // laststate 从 asleep 翻回 awake 属于"早上起床"已发生过;此处只验证
     // nap 不被当成 asleep(否则会再发一轮晚安)
@@ -179,20 +177,20 @@ describe('runSleepCycle', () => {
     lastTsByChat.set(-100, NOW_SEC - 600);
     lastTsByChat.set(-300, NOW_SEC - 10 * 3600); // 超窗,但欠着回复 → 仍问候
     queues = [{ chatId: -300, lastTs: 99, hasAddressed: true }];
-    await runSleepCycle();
+    await runSleepCycle(MORNING_NOW);
     const greeted = sendMessage.mock.calls.map((c) => c[0]);
     expect(greeted).toContain(-300);
     expect(greeted).toContain(-100);
-    // 同一 tick 的排水步骤立即开始补回:全量注入(2 条),额度键随之清掉
-    expect(appendPending).toHaveBeenCalledTimes(2);
-    expect((appendPending.mock.calls[0]![0] as { chatId: number }).chatId).toBe(-300);
+    // 同一 tick 的排水步骤立即开始补回:全量注入 Attention(2 条),额度键随之清掉
+    expect(ingest).toHaveBeenCalledTimes(2);
+    expect((ingest.mock.calls[0]![0] as { chatId: number }).chatId).toBe(-300);
     expect(store.has('xxb:sleep:drain')).toBe(false);
     // Fix C:边沿检测必须用排程相位(respectGlobalWake=false),否则 DM 临时
     // 唤醒键会抖出半夜假早安 + 提前排空睡眠队列
     expect(getSleepPhaseMock).toHaveBeenCalledWith(expect.any(Date), false);
   });
 
-  it('补回排水:每 tick 回放一个 chat 的全部欠账,点名锚点+direct 标记,额度递减,清空即停', async () => {
+  it('补回排水:每 tick 把一个 chat 的全部欠账重投 Attention,额度递减,清空即停', async () => {
     store.set('xxb:sleep:laststate', 'awake');
     store.set('xxb:sleep:drain', '5');
     queues = [
@@ -200,24 +198,22 @@ describe('runSleepCycle', () => {
       { chatId: -2, lastTs: 200, hasAddressed: false },
     ];
     await runSleepCycle(); // 回放 -1(点名优先):2 条全量注入
-    expect(appendPending).toHaveBeenCalledTimes(2);
-    const first = appendPending.mock.calls[0]![0] as { chatId: number; messageId: number; sleepCatchup?: boolean; direct?: boolean };
-    const second = appendPending.mock.calls[1]![0] as { messageId: number; direct?: boolean };
+    expect(ingest).toHaveBeenCalledTimes(2);
+    const first = ingest.mock.calls[0]![0] as { chatId: number; messageId: number; layer: string; reason: string };
+    const second = ingest.mock.calls[1]![0] as { messageId: number; layer: string; reason: string };
     expect(first.chatId).toBe(-1);
-    expect(first.sleepCatchup).toBe(true);
-    expect(first.direct).toBe(false);     // heart 闲聊条目不标 direct
-    expect(second.direct).toBe(true);     // mention_self 点名条目标 direct
-    expect(scheduleTurn).toHaveBeenCalledTimes(1);
-    // 锚点 = 点名池里最新一条(#42),不是随便取最后
-    expect((scheduleTurn.mock.calls[0]![1] as { anchorMessageId?: number }).anchorMessageId).toBe(42);
+    expect(first.layer).toBe('L1');
+    expect(first.reason).toBe('sleep_catchup:heart');
+    expect(second.layer).toBe('L0');
+    expect(second.reason).toBe('sleep_catchup:mention_self');
     expect(store.get('xxb:sleep:drain')).toBe('4');
 
     await runSleepCycle(); // 回放 -2,队列空 → 额度键删除
-    expect(appendPending).toHaveBeenCalledTimes(4);
+    expect(ingest).toHaveBeenCalledTimes(4);
     expect(store.has('xxb:sleep:drain')).toBe(false);
 
     await runSleepCycle(); // 没额度键 → 不再回放
-    expect(appendPending).toHaveBeenCalledTimes(4);
+    expect(ingest).toHaveBeenCalledTimes(4);
   });
 
   it('晚安守卫:对话进行中 → 推迟入睡相位,不发晚安,计数 +1', async () => {
@@ -227,7 +223,7 @@ describe('runSleepCycle', () => {
     activeGroups = [-100];
     lastTsByChat.set(-100, NOW_SEC - 60);          // 群活跃(进 pickActiveChats)
     lastSpokeByChat.set(-100, NOW_SEC - 50);       // bot 50 秒前刚说过话 = 对话中
-    await runSleepCycle();
+    await runSleepCycle(BEDTIME_NOW);
     expect(sendMessage).not.toHaveBeenCalled();                 // 不发晚安
     expect(store.get('xxb:sleep:laststate')).toBe('awake');    // 不做入睡转换
     expect(store.has('xxb:sleep:bedtime_hold')).toBe(true);    // hold 已设(消息路径当醒)
@@ -239,7 +235,7 @@ describe('runSleepCycle', () => {
     store.set('xxb:sleep:laststate', 'awake');
     store.set('xxb:sleep:bedtime_hold', '1');
     phase = 'night';
-    await runSleepCycle();
+    await runSleepCycle(BEDTIME_NOW);
     expect(sendMessage).not.toHaveBeenCalled();
     expect(store.get('xxb:sleep:laststate')).toBe('awake');
     expect(store.has('xxb:sleep:postpone:2026-06-12')).toBe(false); // 没走 INCR
@@ -253,7 +249,7 @@ describe('runSleepCycle', () => {
     activeGroups = [-100];
     lastTsByChat.set(-100, NOW_SEC - 60);
     lastSpokeByChat.set(-100, NOW_SEC - 50);        // 仍在对话中
-    await runSleepCycle();
+    await runSleepCycle(BEDTIME_NOW);
     expect(store.get('xxb:sleep:laststate')).toBe('asleep'); // 上限到 → 转换发生
     expect(sendMessage).toHaveBeenCalledTimes(1);            // 晚安照发
   });
@@ -265,21 +261,20 @@ describe('runSleepCycle', () => {
     activeGroups = [-100];
     lastTsByChat.set(-100, NOW_SEC - 60);           // 群里有人说话
     lastSpokeByChat.set(-100, NOW_SEC - 900);       // 但 bot 15 分钟没吭声 ≠ 对话中
-    await runSleepCycle();
+    await runSleepCycle(BEDTIME_NOW);
     expect(store.get('xxb:sleep:laststate')).toBe('asleep');
     expect(sendMessage).toHaveBeenCalledTimes(1);
   });
 
-  it('补回排水:非 turn-actor 群残留 → 先清队列再跳过(不假装回放,不卡死)', async () => {
-    actorChat = false; // 灰度名单中途变更,队列里残留了非 actor 群
+  it('补回排水:Attention 注入失败也清空队列并收敛,不卡死后续 chat', async () => {
     store.set('xxb:sleep:laststate', 'awake');
     store.set('xxb:sleep:drain', '5');
     queues = [{ chatId: -1, lastTs: 100, hasAddressed: true }];
+    ingest.mockRejectedValueOnce(new Error('synthetic attention failure'));
     await runSleepCycle();
-    expect(clearSleepPending).toHaveBeenCalledWith(-1); // 清掉,不被反复挑中
-    expect(takeSleepPending).not.toHaveBeenCalled();    // 不 take-then-drop
-    expect(appendPending).not.toHaveBeenCalled();       // 不回放
-    expect(store.has('xxb:sleep:drain')).toBe(false);   // 队列空 → 额度键删除,收敛
+    expect(takeSleepPending).toHaveBeenCalledWith(-1);
+    expect(queues).toHaveLength(0);
+    expect(store.has('xxb:sleep:drain')).toBe(false);
   });
 
   it('问候同日去重:边沿抖动不重复发', async () => {
@@ -287,15 +282,49 @@ describe('runSleepCycle', () => {
     phase = 'night';
     activeGroups = [-100];
     lastTsByChat.set(-100, NOW_SEC - 60);
-    await runSleepCycle();
+    await runSleepCycle(BEDTIME_NOW);
     expect(sendMessage).toHaveBeenCalledTimes(1);
     // 抖回 awake 再翻回 asleep(同一北京日)
     phase = 'awake';
-    await runSleepCycle();
+    await runSleepCycle(BEDTIME_NOW);
     sendMessage.mockClear();
     phase = 'night';
-    await runSleepCycle();
+    await runSleepCycle(BEDTIME_NOW);
     expect(sendMessage).not.toHaveBeenCalled(); // greeted 键挡住
+  });
+
+  it('夜间 23:49 BJT asleep→awake: 仅静默同步状态, 不发早安也不补回', async () => {
+    store.set('xxb:sleep:laststate', 'asleep');
+    phase = 'awake';
+    activeGroups = [-100];
+    lastTsByChat.set(-100, NOW_SEC - 60);
+    queues = [{ chatId: -100, lastTs: 99, hasAddressed: true }];
+    await runSleepCycle(new Date('2026-12-24T15:49:00Z')); // 23:49 BJT
+    expect(store.get('xxb:sleep:laststate')).toBe('awake');
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(store.has('xxb:sleep:drain')).toBe(false);
+  });
+
+  it('下午 14:00 BJT awake→asleep: 仅静默同步状态, 不发晚安', async () => {
+    store.set('xxb:sleep:laststate', 'awake');
+    phase = 'night';
+    activeGroups = [-100];
+    lastTsByChat.set(-100, NOW_SEC - 60);
+    await runSleepCycle(new Date('2026-12-24T06:00:00Z')); // 14:00 BJT
+    expect(store.get('xxb:sleep:laststate')).toBe('asleep');
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('断档超过 15 分钟后的 asleep→awake 即使在早上也只静默同步, 不发早安', async () => {
+    store.set('xxb:sleep:laststate', 'asleep');
+    store.set('xxb:sleep:lasttick_at', String(MORNING_NOW.getTime() - 2 * 3600_000));
+    phase = 'awake';
+    activeGroups = [-100];
+    lastTsByChat.set(-100, NOW_SEC - 60);
+    await runSleepCycle(MORNING_NOW);
+    expect(store.get('xxb:sleep:laststate')).toBe('awake');
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(store.get('xxb:sleep:lasttick_at')).toBe(String(MORNING_NOW.getTime()));
   });
 });
 

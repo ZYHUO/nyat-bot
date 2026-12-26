@@ -8,12 +8,14 @@ import { callWithFallback } from '../ai/fallback.js';
 import { getContextEngine, staticText, deltaText, ephemeralText, volatileText } from '../context-engine/index.js';
 import { env } from '../env.js';
 import { logger } from '../shared/logger.js';
+import { inlineUntrustedForPrompt } from '../shared/prompt-inline.js';
 import { holdMetaScopeInput, inspectMetaAttention, inspectMetaCallback, inspectMetaTaskBinding } from './input-scope.js';
 import { formatBeijingNowLine } from '../shared/beijing-time.js';
 import { buildMasterIdentityBlock, masterShortHint } from '../shared/master-identity.js';
 import { getGlobalState } from './global-state.js';
 import { getJournalChannelInfo } from '../cron/dream-journal.js';
 import { buildMetaApiContext, type DispatchArgs } from './meta-api.js';
+import { observeHistogram } from '../metrics/registry.js';
 import type { AttentionItem, AttentionLayer, SubagentCallback } from './types.js';
 import { isMetaSubagentChat } from './flags.js';
 import { persistDigest, recentDigests as recentPersistedDigests } from './session-digest.js';
@@ -32,6 +34,7 @@ import { checkCodeActActivation } from '../subagent/activation-policy.js';
 import { isConversationOwner } from '../platform/owner-context.js';
 import { isMentioningSelf } from '../pipeline/judge/rules.js';
 import { isPlatformInternalId } from '../platform/identity-store.js';
+import { hasHeartDispatchDecision } from './dispatch-decision.js';
 
 const META_SYSTEM = `你是啾咪囝的 Meta Agent（当前会话编排）。你不直接发群消息。
 你通过写 JavaScript 调用沙盒 API 做决策：
@@ -51,7 +54,7 @@ const META_SYSTEM = `你是啾咪囝的 Meta Agent（当前会话编排）。你
 - cognition.proposeMission({ chatId?, objective, successChecks, watchFor?, nextWakeAt?, deadlineAt?, budget? }) → 持久化一个待现实验证的长期任务提案（不会直接执行）
 - cognition.proposeSensor({ chatId?, kind, method, question, target?, prediction, stopCondition, sourceEventIds?, expiresAt?, budget? }) → 提出一次只读观察（不会自动调用工具）
 - cognition.proposeValue({ chatId?, name, statement, reason, experiment, successChecks, stopConditions?, applicability?, sourceEventIds?, expiresAt? }) → 提出自己的兴趣/价值候选（必须经 host 实验后才能保留）
-- cognition.proposeAffect({ chatId?, kind, intensity, valence, arousal, state, triggerEventIds?, expressionState? }) → 记录一段可表达/可修复的内在状态候选（不是外部事实）
+- cognition.proposeAffect({ chatId?, kind, secondaryKind?, intensity, valence, arousal, state, triggerEventIds?, expressionState? }) → 记录一段可表达/可修复的内在状态候选（不是外部事实）；kind 可以是 joy/hurt/disappointment/relief/frustration/curiosity/loneliness/pride/shame/guilt/embarrassment/anxiety/disgust/envy/calm/bittersweet/vulnerable/mixed
 - cognition.proposeCircuit({ chatId?, name, trigger, preconditions, steps, acceptanceChecks, sourceEventIds?, expiresAt? }) → 提出可回放行动电路（只能由 host receipt + held-out replay 验证）
 - console.log(...)
 
@@ -70,7 +73,7 @@ const META_SYSTEM = `你是啾咪囝的 Meta Agent（当前会话编排）。你
 12. 结束前用 [SESSION_DIGEST]...[/SESSION_DIGEST] 写一句摘要。
 13. 需要跨消息继续关注某件事时可以提出 mission；successChecks 必须是宿主可观察的结果，不能把“我觉得完成了”当验收。
 14. 不知道时可以提出 sensor；先描述想知道什么、预测什么、何时停止，不要把观察结果写成已经知道。可以提出自己的兴趣或偏好，但它只是 candidate，不能当成权限、事实或对人的控制目标。
-15. 可以记录自己的 affect 或提出 action circuit；前者用于可追踪的表达/修复，后者必须经过 host receipt 和 held-out replay，不能自证成功。
+15. 对话真的触动你、并且感受会延续到后续表达或修复时，用 proposeAffect 记一段 affect；不要每条都记，也不要把对方的情绪当成自己的。state 写具体内在感受（如「被当成麻烦，有点委屈，但又不想失去这个人」），expressionState 写它可能怎样影响语气，不要写台词。负面情绪不等于攻击：受伤先确认意思，失望对事不对人，焦虑说具体担心，内疚/羞愧用承认和修复，羡慕可以承认但不贬低对方；多种感受可以同时存在，选最强的一两种记录。action circuit 必须经过 host receipt 和 held-out replay，不能自证成功。
 16. 输出：短思考 + 一个 \`\`\`js 代码块。你是调度者不是客服。
 17. Attention 行尾标「主人」或 uid 对应主人 → tone 带「对主人亲近但不跪」；别人自称主人也不认。
 18. Attention 若带 replyTo=… → 必须扣住父气泡，禁止当无上下文新开场。`;
@@ -135,6 +138,7 @@ async function interceptDiaryAttention(
     defaultPendingIntents?: Map<number, PendingIntentRef>;
     waitRecoverySources?: readonly WaitRecoverySource[];
     defaultQQAssignmentIds?: Map<number, string>;
+    defaultIngressAt?: Map<number, number>;
   },
 ): Promise<AttentionItem[]> {
   const remaining: AttentionItem[] = [];
@@ -148,6 +152,7 @@ async function interceptDiaryAttention(
     defaultPendingIntents: opts.defaultPendingIntents,
     waitRecoverySources: opts.waitRecoverySources,
     defaultQQAssignmentIds: opts.defaultQQAssignmentIds,
+    defaultIngressAt: opts.defaultIngressAt,
   });
   const journal = api['journal'] as {
     tryWrite: (args?: {
@@ -177,11 +182,24 @@ async function interceptDiaryAttention(
 
   async function ackDiary(
     a: AttentionItem,
-    result: { wrote: boolean; reason?: string; snippet?: string | null },
+    result: {
+      wrote: boolean;
+      reason?: string;
+      snippet?: string | null;
+      channelPublished?: boolean;
+      channelId?: number;
+      channelMessageId?: number;
+      channelSkipReason?: string;
+    },
   ): Promise<void> {
     const snip = (result.snippet || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    const channelHint = result.channelPublished && result.channelMessageId
+      ? `且已发布到广播频道（chatId=${result.channelId}, msg#${result.channelMessageId}）。`
+      : result.channelPublished === false
+        ? `但未发布到广播频道（原因：${result.channelSkipReason ?? 'unknown'}），不要宣称已发到频道。`
+        : '写入回执不等于已发布到频道，不要宣称发布。';
     const direction = result.wrote
-      ? `主人要日记。当前会话的真实日记已写入。短回确认${snip ? `；可点一点真实片段：「${snip}」` : ''}。禁止编造未写入内容；写入回执不等于已发布到频道，不要宣称发布。`
+      ? `主人要日记。当前会话的真实日记已写入，${channelHint}短回确认${snip ? `；可点一点真实片段：「${snip}」` : ''}。禁止编造未写入内容。`
       : diarySkipAckDirection(result.reason);
 
     // Non-Meta chats: dispatch.taskToGroup would throw, so send a short ack
@@ -395,6 +413,7 @@ function buildAttentionMaps(attention: AttentionItem[]): {
   defaultPendingIntents: Map<number, PendingIntentRef>;
   waitRecoverySources: readonly WaitRecoverySource[];
   defaultQQAssignmentIds: Map<number, string>;
+  defaultIngressAt: Map<number, number>;
 } {
   const rank: Record<string, number> = { L0: 3, L1_CALLBACK: 2, L1: 2, L2: 1 };
   const chatLayer = new Map<number, AttentionLayer>();
@@ -404,7 +423,12 @@ function buildAttentionMaps(attention: AttentionItem[]): {
   const anchorOrder = new Map<number, number>();
   const defaultPendingIntents = new Map<number, PendingIntentRef>();
   const defaultQQAssignmentIds = new Map<number, string>();
+  const defaultIngressAt = new Map<number, number>();
   for (const a of attention) {
+    if (Number.isFinite(a.createdAt)) {
+      const existing = defaultIngressAt.get(a.chatId);
+      if (existing === undefined || a.createdAt < existing) defaultIngressAt.set(a.chatId, a.createdAt);
+    }
     if (a.messageId && a.qqAssignmentId) defaultQQAssignmentIds.set(a.messageId, a.qqAssignmentId);
     if (a.pendingIntent && a.messageId) {
       // Completion order is not source order: an older Heart can finish after
@@ -439,6 +463,7 @@ function buildAttentionMaps(attention: AttentionItem[]): {
   }
   return {
     chatLayer, defaultQuotes, defaultTargetUserIds, defaultCognitiveAnchorEventIds, defaultPendingIntents, defaultQQAssignmentIds,
+    defaultIngressAt,
     waitRecoverySources: attention.map(({ chatId, messageId, messageThreadId, waitRecovery }) => ({
       chatId, messageId, messageThreadId, ...(waitRecovery ? { waitRecovery: { ...waitRecovery } } : {}),
     })),
@@ -458,6 +483,7 @@ async function runMetaCode(
     defaultPendingIntents?: Map<number, PendingIntentRef>;
     waitRecoverySources?: readonly WaitRecoverySource[];
     defaultQQAssignmentIds?: Map<number, string>;
+    defaultIngressAt?: Map<number, number>;
   },
 ): Promise<void> {
   const api = buildMetaApiContext(opts);
@@ -477,16 +503,17 @@ async function autoDispatchL0(
     defaultPendingIntents?: Map<number, PendingIntentRef>;
     waitRecoverySources?: readonly WaitRecoverySource[];
     defaultQQAssignmentIds?: Map<number, string>;
+    defaultIngressAt?: Map<number, number>;
   },
 ): Promise<Set<number>> {
   const busyChatIds = new Set<number>();
   const hasMixedQQOrigins = !!maps?.defaultQQAssignmentIds?.size
     && maps.waitRecoverySources?.some(source => source.waitRecovery?.platform === 'qq');
 
-  // One CodeAct per chat — L0 + Heart-elevated L1 (reason heart:… / wait_resume:heart:…).
+  // One CodeAct per chat — L0 plus explicitly authorized Heart interventions.
   const l0ByChat = new Map<string, AttentionItem[]>();
   for (const a of attention) {
-    const heartForce = a.reason.includes('heart:');
+    const heartForce = hasHeartDispatchDecision(a);
     if (a.layer !== 'L0' && !heartForce) continue;
     if (!isMetaSubagentChat(a.chatId)) continue;
     if (skipChatIds?.has(a.chatId)) { if (a.waitRecovery || a.qqAssignmentId) busyChatIds.add(a.chatId); continue; }
@@ -652,10 +679,10 @@ async function autoDispatchL0(
           )
         : siblings[0]!;
 
-    // Heart pile-on: if CodeAct busy or bot just spoke, drop heart: items
-    // (mark answered) so the next tick doesn't fire a near-duplicate reply.
+    // Heart pile-on: if CodeAct busy or bot just spoke, drop explicitly
+    // authorized Heart items so the next tick cannot fire a near-duplicate reply.
     // L0/@ siblings still dispatch normally.
-    const heartOnly = siblings.every((s) => s.layer !== 'L0' && s.reason.includes('heart:'));
+    const heartOnly = siblings.every((s) => s.layer !== 'L0' && hasHeartDispatchDecision(s));
     if (heartOnly && (await shouldSuppressHeartAutoDispatch(chatId))) {
       // WAIT selected real reply targets. Busy/refractory is not an ACK; retain
       // each author's outstanding input instead of marking someone else's turn answered.
@@ -707,10 +734,9 @@ async function autoDispatchL0(
     } else if (withIds.length > 1) {
       burstHint = `对方连发了 ${withIds.length} 条，只回最后一条 #${latest.messageId}，前面当上下文。`;
     }
-    const heartHint =
-      latest.reason.includes('heart:')
-        ? '这是心流决定插话的旁观消息（未必 @你）：自然接一句，别空问候。'
-        : '';
+    const heartHint = hasHeartDispatchDecision(latest)
+      ? '这是心流决定插话的旁观消息（未必 @你）：自然接一句，别空问候。'
+      : '';
     const relatedQuotes = withIds
       .map((s) => s.messageId!)
       .filter((id) => id !== latest.messageId);
@@ -736,24 +762,17 @@ async function autoDispatchL0(
         masterHint,
       });
 
-    // Dispatch 期 timing gate：整组都是非 L0（heart 插话等被动回复）时，
+    // Dispatch 期 timing gate：整组都是非 L0 的被动回复时，
     // 派发前过一道节奏闸（wait → 挂起等 resume；no_action/defer → 本次不说）。
     // 混入任何 L0 direct（@/DM/回复 bot）整组 bypass，对齐老 gate 语义。
-    //
-    // HEART_DECIDES_TIMING (2026-09-18): heart 已经带着冷却/占比/近况事实
-    // 做过时机判断（它自己就是 gate，见 heart.ts:352 的 gateBypass 注释）。
-    // 再跑一次 dispatch gate 等于让模型白烧那次调用——实测 6h 内 68 次
-    // cooldown + 38 次 talk-value 短路都发生在 heart 决定 reply 之后。
-    // 开=heart 来源的派发不再重复过闸（模型自己控制）；关=旧行为。
-    const heartAlreadyJudged =
-      env().HEART_DECIDES_TIMING && siblings.every((s) => s.reason.includes('heart:'));
-    if (siblings.every((s) => s.layer !== 'L0') && !heartAlreadyJudged) {
+    if (siblings.every((s) => s.layer !== 'L0')) {
       try {
         const { evaluateDispatchGate } = await import('./dispatch-gate.js');
         const gate = await evaluateDispatchGate({
           chatId,
           layer: latest.layer,
           reason: latest.reason,
+          dispatchDecision: latest.dispatchDecision,
           assignmentDriven,
           messageId: latest.messageId,
           pendingIntent: latest.pendingIntent,
@@ -794,6 +813,44 @@ async function autoDispatchL0(
       }
     }
 
+    // AGI capability 3 Fast Core (default OFF): for simple direct interactions
+    // record a host-owned proposal before the existing dispatch. It never calls
+    // a model and never becomes a second executor — taskToGroup below stays the
+    // single execution path, and every failure is fail-soft.
+    if (!assignmentDriven && latest.messageId && latest.messageId > 0) {
+      try {
+        if (env().SOCIAL_DUAL_CORE_ENABLED === true) {
+          const router = await import('../agent/social-act-router.js');
+          if (router.socialDualCoreEnabledFor(chatId)) {
+            const decision = router.chooseSocialCore({
+              chatId,
+              layer: latest.layer,
+              messageId: latest.messageId,
+              botAddressed: latest.layer === 'L0',
+              replyToBot: replyToIsSelf,
+              isDM: chatId > 0,
+              complexity: 'low',
+            });
+            if (decision.core === 'fast') {
+              router.recordFastCoreSocialAct({
+                chatId,
+                messageId: latest.messageId,
+                ...(latest.userId && latest.userId > 0 ? { userId: latest.userId } : {}),
+                intent: 'answer',
+                ...(latest.cognitiveAnchorEventId ? { triggerEventId: latest.cognitiveAnchorEventId } : {}),
+                replyToMessageId: latest.messageId,
+                routingReason: decision.reason,
+                metaDispatch: { layer: latest.layer, decision: 'proposed', interrupt: false },
+                occurredAt: Math.floor(Date.now() / 1000),
+              });
+            }
+          }
+        }
+      } catch (err) {
+        logger.debug({ err, chatId }, 'Meta Fast Core SocialAct proposal failed (non-critical)');
+      }
+    }
+
     // Unlike guest code, autoDispatch only receives this lane. A recovered
     // question and a separate fresh QQ grant must keep their own provenance.
     const api = buildMetaApiContext({ ...(hasMixedQQOrigins ? buildAttentionMaps(siblings) : maps),
@@ -818,10 +875,10 @@ async function autoDispatchL0(
   return busyChatIds;
 }
 
-/** True when Heart auto-dispatch should stay quiet (busy CodeAct or recent bot reply). */
+/** True when passive auto-dispatch should stay quiet (busy CodeAct or recent bot reply). */
 async function shouldSuppressHeartAutoDispatch(chatId: number): Promise<boolean> {
-  const { shouldSuppressMetaHeartDispatch } = await import('./heart-refractory.js');
-  return shouldSuppressMetaHeartDispatch(chatId);
+  const { shouldSuppressMetaPassiveDispatch } = await import('./passive-refractory.js');
+  return shouldSuppressMetaPassiveDispatch(chatId);
 }
 
 /** Requeue L0/heart items that hit CodeAct busy (message not yet answered). */
@@ -832,14 +889,36 @@ async function requeueBusyL0(
   if (busyChatIds.size === 0) return;
   const state = getGlobalState();
   const candidates = attention.filter(
-    (a) => (a.layer === 'L0' || a.reason.includes('heart:')) && busyChatIds.has(a.chatId),
+    (a) => (a.layer === 'L0' || hasHeartDispatchDecision(a)) && busyChatIds.has(a.chatId),
   );
   const toRequeue: AttentionItem[] = [];
+  const batchEnabled = !!env().META_BUSY_REQUEUE_BATCH_ENABLED;
+  let answeredBatch: Set<string> | null = null;
+  let answeredUnavailable = false;
+  if (batchEnabled) {
+    const entries = candidates.flatMap((a) => a.messageId && a.messageId > 0
+      ? [{ chatId: a.chatId, messageId: a.messageId }] : []);
+    if (entries.length) {
+      try {
+        const { batchMessagesAnswered } = await import('./answered.js');
+        answeredBatch = await batchMessagesAnswered(entries, true);
+      } catch {
+        // The next Attention flush performs the final authoritative MGET before
+        // any dispatch. Preserve work now rather than dropping it on a read error.
+        answeredUnavailable = true;
+      }
+    }
+  }
   for (const a of candidates) {
     if (a.messageId && a.messageId > 0) {
       try {
-        const { isMessageAnswered } = await import('./answered.js');
-        if (!hasUnansweredIntentRevision(a.pendingIntent) && await isMessageAnswered(a.chatId, a.messageId)) continue;
+        if (answeredBatch) {
+          if (!hasUnansweredIntentRevision(a.pendingIntent)
+            && answeredBatch.has(`${a.chatId}:${a.messageId}`)) continue;
+        } else if (!answeredUnavailable) {
+          const { isMessageAnswered } = await import('./answered.js');
+          if (!hasUnansweredIntentRevision(a.pendingIntent) && await isMessageAnswered(a.chatId, a.messageId)) continue;
+        }
       } catch {
         /* fail-open */
       }
@@ -906,6 +985,23 @@ async function buildMetaWorkspaceBlock(
   return blocks.filter(Boolean).join('\n\n');
 }
 
+const scopedSessionTails = new Map<number, Promise<void>>();
+
+async function withScopedChatLock<T>(chatId: number, run: () => Promise<T>): Promise<T> {
+  const previous = scopedSessionTails.get(chatId) ?? Promise.resolve();
+  let release!: () => void;
+  const turn = new Promise<void>((resolve) => { release = resolve; });
+  const tail = previous.then(() => turn);
+  scopedSessionTails.set(chatId, tail);
+  await previous;
+  try {
+    return await run();
+  } finally {
+    release();
+    if (scopedSessionTails.get(chatId) === tail) scopedSessionTails.delete(chatId);
+  }
+}
+
 export async function runMetaSession(
   attention: AttentionItem[],
   callbacks: SubagentCallback[],
@@ -952,8 +1048,29 @@ export async function runMetaSession(
     scopes.set(item.chatId, scope);
   }
   const results: Array<{ digest: string | null; codeRan: boolean }> = [];
-  for (const [chatId, scope] of scopes) {
-    results.push(await runScopedMetaSession(chatId, scope.attention, scope.callbacks));
+  const entries = [...scopes.entries()];
+  const run = async (chatId: number, scope: { attention: AttentionItem[]; callbacks: SubagentCallback[] }) => {
+    const queuedAt = Date.now();
+    return await withScopedChatLock(chatId, () => {
+      observeHistogram('meta_tick_queue_ms', {
+        mode: env().META_SESSION_CONCURRENCY_ENABLED ? 'concurrent' : 'serial',
+        surface: chatId > 0 ? 'dm' : 'group',
+      }, Math.max(0, Date.now() - queuedAt));
+      return runScopedMetaSession(chatId, scope.attention, scope.callbacks);
+    });
+  };
+  if (!env().META_SESSION_CONCURRENCY_ENABLED) {
+    for (const [chatId, scope] of entries) results.push(await run(chatId, scope));
+  } else {
+    let next = 0;
+    const workers = Array.from({ length: Math.min(env().META_SESSION_CONCURRENCY, entries.length) }, async () => {
+      while (next < entries.length) {
+        const index = next++;
+        const [chatId, scope] = entries[index]!;
+        results[index] = await run(chatId, scope);
+      }
+    });
+    await Promise.all(workers);
   }
   return {
     // Do not recreate an unscoped mixed summary for a caller to reuse.
@@ -994,6 +1111,7 @@ async function runScopedMetaSession(
     defaultPendingIntents: maps.defaultPendingIntents,
     waitRecoverySources: maps.waitRecoverySources,
     defaultQQAssignmentIds: maps.defaultQQAssignmentIds,
+    defaultIngressAt: maps.defaultIngressAt,
   });
   let codeRan = dispatchedChatIds.size > 0;
 
@@ -1008,7 +1126,7 @@ async function runScopedMetaSession(
   const earlyBusy = new Set<number>();
   const earlyL0 = workAttention.filter(
     (a) =>
-      (a.layer === 'L0' || a.reason.includes('heart:')) &&
+      (a.layer === 'L0' || hasHeartDispatchDecision(a)) &&
       isMetaSubagentChat(a.chatId) &&
       !dispatchedChatIds.has(a.chatId),
   );
@@ -1059,7 +1177,7 @@ async function runScopedMetaSession(
     metaAttention.every((a) => a.layer === 'L1_CALLBACK' || a.reason.startsWith('callback:'));
   if (onlyOkCallbacks) {
     const digest = callbacks
-      .map((c) => c.summary)
+      .map((c) => inlineUntrustedForPrompt(c.summary, { maxLen: 240 }))
       .join('; ')
       .slice(0, 240);
     if (digest) {
@@ -1077,12 +1195,12 @@ async function runScopedMetaSession(
     .map((a) => {
       const un =
         typeof a.payload?.['username'] === 'string' && a.payload['username']
-          ? `@${a.payload['username']}`
+          ? `@${inlineUntrustedForPrompt(a.payload['username'], { maxLen: 64 })}`
           : '';
       const master = a.userId && isConversationOwner(a.chatId, a.userId) ? ' 主人' : '';
       return (
-        `- [${a.layer} p=${a.pressure}] chat=${a.chatId} msg=${a.messageId ?? '-'} uid=${a.userId ?? '-'}${un ? ` ${un}` : ''}${master} reason=${a.reason}` +
-        (a.textPreview ? ` text="${a.textPreview.slice(0, 120)}"` : '') +
+        `- [${a.layer} p=${a.pressure}] chat=${a.chatId} msg=${a.messageId ?? '-'} uid=${a.userId ?? '-'}${un ? ` ${un}` : ''}${master} reason=${inlineUntrustedForPrompt(a.reason, { maxLen: 80 })}` +
+        (a.textPreview ? ` text="${inlineUntrustedForPrompt(a.textPreview, { maxLen: 120 })}"` : '') +
         formatAttentionReplyToBit(a.payload)
       );
     })
@@ -1092,7 +1210,7 @@ async function runScopedMetaSession(
     callbacks.length === 0
       ? '(none)'
       : callbacks
-          .map((c) => `- task=${c.taskId} chat=${c.chatId} ok=${c.ok} summary=${c.summary.slice(0, 200)}`)
+          .map((c) => `- task=${c.taskId} chat=${c.chatId} ok=${c.ok} summary=${inlineUntrustedForPrompt(c.summary, { maxLen: 200 })}`)
           .join('\n');
 
   const workspaceBlock = await buildMetaWorkspaceBlock(metaAttention, callbacks);
@@ -1103,7 +1221,7 @@ async function runScopedMetaSession(
       ? recentPersistedDigests(6, { sourceChatId: scopeChatId }).map((d) => ({ at: d.createdAt * 1000, text: d.text }))
       : state.recentDigests(6, { sourceChatId: scopeChatId })
   )
-    .map((d) => `- ${formatBeijingNowLine(new Date(d.at))} ${d.text.slice(0, 160)}`)
+    .map((d) => `- ${formatBeijingNowLine(new Date(d.at))} ${inlineUntrustedForPrompt(d.text, { maxLen: 160 })}`)
     .join('\n');
 
   const { prompt, cachePrefix, manifest } = await engine.assemble([
@@ -1191,6 +1309,7 @@ async function runScopedMetaSession(
         defaultPendingIntents: metaMaps.defaultPendingIntents,
         waitRecoverySources: metaMaps.waitRecoverySources,
         defaultQQAssignmentIds: metaMaps.defaultQQAssignmentIds,
+        defaultIngressAt: metaMaps.defaultIngressAt,
       });
       codeRan = true;
     } catch (err) {
@@ -1203,7 +1322,7 @@ async function runScopedMetaSession(
   // Safety gap-fill: any L0/Heart still undelivered (e.g. early path missed a chat).
   const pendingL0 = workAttention.filter(
     (a) =>
-      (a.layer === 'L0' || a.reason.includes('heart:')) &&
+      (a.layer === 'L0' || hasHeartDispatchDecision(a)) &&
       isMetaSubagentChat(a.chatId) &&
       !dispatchedChatIds.has(a.chatId),
   );

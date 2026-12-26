@@ -246,7 +246,7 @@ describe('接线与默认值', () => {
   });
 
   it('宿主抓取能力不会自动成为隔离 guest API；普通和自玩运行提示均不宣传', () => {
-    const source = readFileSync('src/subagent/executor.ts', 'utf8');
+    const source = readFileSync('src/subagent/executor-system.ts', 'utf8');
     const template = source.match(/const EXECUTOR_SYSTEM = `([\s\S]*?)\n`;/)?.[1];
     expect(template).toBeTruthy();
     const selfPlay = readFileSync('prompts/task/self-play.md', 'utf8');

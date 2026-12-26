@@ -62,9 +62,23 @@ describe('env schema 拆段', () => {
     // including pending intent, life-project (two) and background publication.
     // Parsed default objects omit 19 optional keys and are not this denominator.
     // Five isolated video replica controls; standalone server settings are not bot keys.
-    // Preview adds three Telegram batching controls; retain the production-only env controls.
-    expect(all.length).toBe(579);
-    expect(new Set(all).size).toBe(579);
+    // Legacy pipeline, Turn Actor and Heart controls retired; Meta is the sole runtime.
+    // 2026-12-06: four ingress archive/retention controls; independently recounted.
+    // Six Meta audit controls: four default-OFF rollout flags and two bounded numeric settings.
+    // 2026-12-06: retired the callerless Core v2 loop and its six private keys: 582 → 576.
+    // 2026-12-06: removed twenty-two confirmed readerless legacy/search keys: 576 → 554.
+    // 2026-12-07: added unified mod controls: 554 → 556.
+    // 2026-12-25: retired dead multiagent + writer selector controls: 556 → 531.
+    // 2026-12-25: retired flags only read by deleted legacy clusters: 531 → 519.
+    // 2026-12-25: SEND_LOG_PREVIEW_ENABLED（日志正文诊断，默认 OFF）: 519 → 520.
+    // 2026-12-25: S06 逻辑调用预算 AI_CALL_DEADLINE_MS / AI_MAX_ATTEMPTS_PER_CALL（默认 0 = 关）: 520 → 522.
+    // 2026-12-25: S03 CodeAct deadline 与超时续跑六个键（默认 OFF）: 522 → 528.
+    // 2026-12-25: S07 发送前 guard 分层四个键（默认 OFF）: 528 → 532.
+    // 2026-12-25: S02 有界 CodeAct guest 池三个键（默认 OFF）: 532 → 535.
+    // 2026-12-25: S08 Telegram 分片并发三个键（默认 OFF）: 535 → 538.
+    // 2026-12-25: Stage 4 三个 AGI 能力共六个开关（默认 OFF）: 538 → 544.
+    expect(all.length).toBe(544);
+    expect(new Set(all).size).toBe(544);
     // 键名必须是合法 env 变量名（否则 .env 里设了也读不到）
     for (const k of all) expect(k).toMatch(/^[A-Z][A-Z0-9_]+$/);
   });
@@ -85,7 +99,10 @@ describe('env schema 拆段', () => {
     expect(parsed.UPDATE_REQUEST_DIR).toBe('');
     expect(parsed.UPDATE_RESULT_DIR).toBe('');
     expect(parsed.TIMING_GATE_MAX_TOKENS).toBe(4000);          // timing (round 70: 1200 被思维链吃光)
-    expect(parsed.CORE_V2_ENABLED).toBe(true);                 // core
+    expect(parsed.CORE_DUAL_WRITE).toBe(true);                 // core
+    for (const key of ['CORE_V2_ENABLED', 'CORE_V2_CHAT_IDS', 'CORE_BELIEF_VIEW_ENABLED', 'CORE_PERMISSION_GATE_ENABLED', 'CORE_BLACKBOARD_OBSERVATIONS_ENABLED', 'BELIEF_VIEW_INJECT_MAX']) {
+      expect(parsed).not.toHaveProperty(key);
+    }
     expect(parsed.AGENT_TASK_SEND_BUDGET).toBe(6);             // meta
     expect(parsed.VIDEO_DESCRIBE_ENABLED).toBe(true);          // features
     expect(parsed.VIDEO_REMOTE_ENABLED).toBe(false);
@@ -98,11 +115,30 @@ describe('env schema 拆段', () => {
     expect(parsed.META_ACTIVATED_AT_SEC).toBe(0);              // meta (disabled until explicitly activated)
     expect(parsed.META_DIRECT_COALESCE_MS).toBe(0);            // opt-in direct-message batching
     expect(parsed.META_DIRECT_COALESCE_MAX_MS).toBe(2000);
-    expect(parsed.META_QQ_HEART_REFRACTORY_MS).toBe(0);
-    expect(parsed.META_HEART_REFRACTORY_MS).toBe(45_000);
-    expect(parsed.META_QQ_GROUP_COALESCE_MS).toBe(0);
-    expect(parsed.META_QQ_GROUP_COALESCE_MAX_MS).toBe(4000);
-    expect(parsed.META_QQ_MENTION_HEART_ENABLED).toBe(false);
+    expect(parsed.META_TIMING_DECISION_OWNER_ENABLED).toBe(false);
+    expect(parsed.META_SESSION_CONCURRENCY_ENABLED).toBe(false);
+    expect(parsed.META_SESSION_CONCURRENCY).toBe(2);
+    expect(parsed.SEND_GUARD_LAYERED_ENABLED).toBe(false);
+    expect(parsed.COGNITIVE_RECEIPTS_ENABLED).toBe(false);
+    expect(parsed.COGNITIVE_RECEIPTS_CHAT_IDS).toEqual([]);
+    expect(parsed.BEHAVIOR_EVOLUTION_ENABLED).toBe(false);
+    expect(parsed.BEHAVIOR_EVOLUTION_CHAT_IDS).toEqual([]);
+    expect(parsed.SOCIAL_DUAL_CORE_ENABLED).toBe(false);
+    expect(parsed.SOCIAL_DUAL_CORE_CHAT_IDS).toEqual([]);
+    expect(parsed.SEND_GUARD_LAYERED_CHAT_IDS).toEqual([]);
+    expect(parsed.SEND_GUARD_LLM_TIMEOUT_MS).toBe(1200);
+    expect(parsed.SEND_GUARD_LLM_SHADOW).toBe(false);
+    expect(parsed.CODEACT_GUEST_POOL_ENABLED).toBe(false);
+    expect(parsed.CODEACT_GUEST_POOL_SIZE).toBe(2);
+    expect(parsed.CODEACT_GUEST_POOL_MAX_WAITING).toBe(16);
+    expect(parsed.TELEGRAM_SHARD_CONCURRENCY_ENABLED).toBe(false);
+    expect(parsed.TELEGRAM_SHARD_CONCURRENCY_CHAT_IDS).toEqual([]);
+    expect(parsed.TELEGRAM_SHARD_CONCURRENCY).toBe(2);
+    expect(parsed.META_BUSY_REQUEUE_BATCH_ENABLED).toBe(false);
+    expect(parsed.META_PASSIVE_COALESCE_BOUNDED_ENABLED).toBe(false);
+    expect(parsed.META_PASSIVE_COALESCE_MAX_MS).toBe(4000);
+    expect(parsed.META_QQ_PASSIVE_REFRACTORY_MS).toBe(0);
+    expect(parsed.META_PASSIVE_REFRACTORY_MS).toBe(45_000);
     expect(parsed.ONEBOT_DISPLAY_NAME).toBe('');
     expect(parsed.ONEBOT_MEDIA_ENABLED).toBe(false);
     expect(parsed.ONEBOT_GROUP_FILE_SOURCE).toBe('message');
@@ -110,6 +146,20 @@ describe('env schema 拆段', () => {
     expect(parsed.AUDIO_TRANSCRIBE_API_MODE).toBe('chat');     // infra compatibility default
     expect(parsed.TTS_PYTHON_PATH).toBe('python3');            // life
     expect(parsed.TTS_FFMPEG_PATH).toBe('ffmpeg');             // life
+  });
+
+  it('parses bounded ingress retention controls with safe defaults', async () => {
+    const { parseEnv } = await import('../../../src/env.js');
+    const required = { BOT_TOKEN: 'x', REDIS_URL: 'redis://127.0.0.1:6379/5' };
+    expect(parseEnv(required)).toMatchObject({ INBOX_RETENTION_ENABLED: false,
+      INBOX_ARCHIVE_AFTER_MS: 86_400_000, INBOX_ARCHIVE_RETAIN_MS: 2_592_000_000, INBOX_ARCHIVE_MAX_ROWS: 100_000 });
+    expect(parseEnv({ ...required, INBOX_RETENTION_ENABLED: 'true', INBOX_ARCHIVE_AFTER_MS: '1000',
+      INBOX_ARCHIVE_RETAIN_MS: '172800000', INBOX_ARCHIVE_MAX_ROWS: '10' })).toMatchObject({
+      INBOX_RETENTION_ENABLED: true, INBOX_ARCHIVE_AFTER_MS: 1000,
+      INBOX_ARCHIVE_RETAIN_MS: 172_800_000, INBOX_ARCHIVE_MAX_ROWS: 10 });
+    for (const value of ['0', '-1', '1.5', 'NaN']) {
+      expect(() => parseEnv({ ...required, INBOX_ARCHIVE_MAX_ROWS: value })).toThrow();
+    }
   });
 
   it('parses scoped MCP environment grants and ignores malformed entries', async () => {
@@ -133,17 +183,6 @@ describe('env schema 拆段', () => {
     expect(() => parseEnv({ ...required, META_DIRECT_COALESCE_MAX_MS: '0' })).toThrow();
   });
 
-  it('opts Telegram pre-Heart batching into explicit groups with bounded windows', async () => {
-    const { parseEnv } = await import('../../../src/env.js');
-    const required = { BOT_TOKEN: 'x', REDIS_URL: 'redis://127.0.0.1:6379/5' };
-    expect(parseEnv(required)).toMatchObject({ META_TG_GROUP_COALESCE_CHAT_IDS: [], META_TG_GROUP_COALESCE_MS: 0 });
-    const rollout = parseEnv({ ...required, META_TG_GROUP_COALESCE_CHAT_IDS: '-10, -20', META_TG_GROUP_COALESCE_MS: '800' });
-    expect(rollout.META_TG_GROUP_COALESCE_CHAT_IDS).toEqual([-10, -20]);
-    expect(rollout.META_TG_GROUP_COALESCE_MAX_MS).toBe(2400);
-    for (const ids of ['-10,', 'someone', '12']) expect(() => parseEnv({ ...required, META_TG_GROUP_COALESCE_CHAT_IDS: ids })).toThrow();
-    expect(() => parseEnv({ ...required, META_TG_GROUP_COALESCE_MAX_MS: '0' })).toThrow();
-  });
-
   it('group files select exactly one representation, never an ambiguous both mode', async () => {
     const { parseEnv } = await import('../../../src/env.js');
     expect(parseEnv({ BOT_TOKEN: 'x', ONEBOT_GROUP_FILE_SOURCE: 'notice' }).ONEBOT_GROUP_FILE_SOURCE).toBe('notice');
@@ -152,21 +191,10 @@ describe('env schema 拆段', () => {
 
   it('QQ cooldown is opt-in and does not change the Telegram default', async () => {
     const { parseEnv } = await import('../../../src/env.js');
-    const parsed = parseEnv({ BOT_TOKEN: 'x', META_QQ_HEART_REFRACTORY_MS: '10000' });
-    expect(parsed.META_QQ_HEART_REFRACTORY_MS).toBe(10_000);
-    expect(parsed.META_HEART_REFRACTORY_MS).toBe(45_000);
-    for (const value of ['-1', 'NaN', '1.5']) expect(() => parseEnv({ BOT_TOKEN: 'x', META_QQ_HEART_REFRACTORY_MS: value })).toThrow();
-  });
-
-  it('QQ pre-decision windows and addressed discretion parse explicit bounded settings', async () => {
-    const { parseEnv } = await import('../../../src/env.js');
-    const parsed = parseEnv({ BOT_TOKEN: 'x', META_QQ_GROUP_COALESCE_MS: '1500',
-      META_QQ_GROUP_COALESCE_MAX_MS: '4000', META_QQ_MENTION_HEART_ENABLED: 'true' });
-    expect(parsed.META_QQ_GROUP_COALESCE_MS).toBe(1500);
-    expect(parsed.META_QQ_GROUP_COALESCE_MAX_MS).toBe(4000);
-    expect(parsed.META_QQ_MENTION_HEART_ENABLED).toBe(true);
-    for (const value of ['-1', 'NaN', '30001']) expect(() => parseEnv({ BOT_TOKEN: 'x', META_QQ_GROUP_COALESCE_MS: value })).toThrow();
-    expect(() => parseEnv({ BOT_TOKEN: 'x', META_QQ_GROUP_COALESCE_MAX_MS: '0' })).toThrow();
+    const parsed = parseEnv({ BOT_TOKEN: 'x', META_QQ_PASSIVE_REFRACTORY_MS: '10000' });
+    expect(parsed.META_QQ_PASSIVE_REFRACTORY_MS).toBe(10_000);
+    expect(parsed.META_PASSIVE_REFRACTORY_MS).toBe(45_000);
+    for (const value of ['-1', 'NaN', '1.5']) expect(() => parseEnv({ BOT_TOKEN: 'x', META_QQ_PASSIVE_REFRACTORY_MS: value })).toThrow();
   });
 
   it('③ 每个段文件都被 env.ts import（加了文件忘了接 = 整段静默消失）', () => {
@@ -176,6 +204,23 @@ describe('env schema 拆段', () => {
       expect(src, `env.ts 没有 import ${name}Section`).toContain(`from './env-sections/${name}.js'`);
       expect(src, `env.ts 没有 spread ${name}Section`).toContain(`...${name}Section,`);
     }
+  });
+
+  it('parses Smart Group routing defaults and rejects invalid strategies', async () => {
+    const { parseEnv } = await import('../../../src/env.js');
+    const defaults = parseEnv({ BOT_TOKEN: 'x', REDIS_URL: 'redis://127.0.0.1:6379/5' });
+    expect(defaults).toMatchObject({
+      SMART_GROUP_ENABLED: false,
+      SMART_GROUP_AUTO_ASSIGN: false,
+      SMART_GROUP_STRATEGY: 'best-latency',
+      SMART_GROUP_WINDOW: 10,
+      SMART_GROUP_RR_INTERVAL_SEC: 300,
+      SMART_GROUP_DIVERSIFY_UPSTREAM: true,
+      SMART_GROUP_ACCOUNT_FALLBACK: true,
+    });
+    expect(() => parseEnv({
+      BOT_TOKEN: 'x', REDIS_URL: 'redis://127.0.0.1:6379/5', SMART_GROUP_STRATEGY: 'random',
+    })).toThrow();
   });
 
   it('③b booleanFromEnv 只有一份定义（12 个段共用，别复制）', () => {

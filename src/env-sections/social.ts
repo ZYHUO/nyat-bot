@@ -1,7 +1,7 @@
 // ────────────────────────────────────────
 // env schema · social 段
 // ────────────────────────────────────────
-// 社交与借力：主动搭话、RSS 监控、天气感知、其他 bot 命令学习、Multi-Agent 协调
+// 社交与借力：主动搭话、RSS 监控、天气感知、其他 bot 命令学习
 //
 // 2026-09-21 从 src/env.ts 拆出（scripts/split-env-schema.py）。**纯机械搬迁**：
 // 目录名是 env-sections/ 而不是 env/sections/——src/env.ts 是文件，同名目录会让
@@ -83,71 +83,6 @@ export const socialSection = {
   REPLY_TOOLS_USAGE: z.string().default('reply_tools'),
   REPLY_TOOLS_MAX_STEPS: z.coerce.number().int().min(2).max(6).default(4),
 
-  // ── Multi-Agent 协调(Orchestrator + 专家 + Writer)──
-  // 把"一个 agent 拿所有工具"拆成"几个专职专家并行 + Writer 收口"。
-  // Router 复用 judge.replyPath(direct→chat 跳过专家,planned→lookup/deep 进专家),
-  // 专家并行 fan-out,Writer 永远是唯一出口(persona 不分裂)。默认全开;灰度列表空=全群。
-  MULTI_AGENT_ENABLED: booleanFromEnv.default(true),
-  // 灰度群列表(逗号分隔 chatId)。空 = 对所有群生效;非空 = 仅列出的群走多智能体。
-  MULTI_AGENT_CHAT_IDS: z
-    .string()
-    .default('')
-    .transform((s) => {
-      const t = s.trim();
-      if (!t) return [] as number[];
-      return t.split(',').map((x) => Number(x.trim())).filter((n) => !Number.isNaN(n) && n !== 0);
-    }),
-  // 专家超时预算(与 turn 打断信号合并;超时→该专家 failed→Writer 回退内部 planner)
-  MULTI_AGENT_RESEARCHER_TIMEOUT_MS: z.coerce.number().int().positive().default(20000),
-  MULTI_AGENT_RESEARCHER_MAX_STEPS: z.coerce.number().int().positive().default(6),
-  // Phase 2 记忆员:agentic RECALL(语义记忆检索)专家,与研究员并行 fan-out。
-  MULTI_AGENT_MEMORY_ENABLED: booleanFromEnv.default(true),
-  // Phase 5 人设/关系专家:QUERY_PERSON_PROFILE + FETCH_HISTORY,搞清"在跟谁说、
-  // 该用什么语气"。chat 路径也跑(默认),lookup/deep 并行 fan-out。
-  MULTI_AGENT_PERSONA_ENABLED: booleanFromEnv.default(true),
-  // 导演专家(写手前):读上下文+念头,产出"情绪/姿态/切入点"块喂写手。全路由并行。
-  MULTI_AGENT_DIRECTOR_ENABLED: booleanFromEnv.default(true),
-  MULTI_AGENT_DIRECTOR_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
-  // 上下文理解专家:忙群(最近消息数 ≥ 阈值)先把最近 N 条 digest 成"现在在聊啥"
-  // 给写手,降写手 prompt 噪音 + 多吃一次 token。全路由并行。
-  MULTI_AGENT_CONTEXT_DIGEST_ENABLED: booleanFromEnv.default(true),
-  MULTI_AGENT_CONTEXT_DIGEST_TIMEOUT_MS: z.coerce.number().int().positive().default(8000),
-  MULTI_AGENT_CONTEXT_DIGEST_MIN_MSGS: z.coerce.number().int().positive().default(12),
-  // chat 路径也跑记忆员+人设员+导演(direct 闲聊也带 grounding,多走 agentic、多吃 token;
-  // 嫌延迟可关)。研究员/核查/Critic 仍只在 lookup/deep。
-  MULTI_AGENT_CHAT_SPECIALISTS: booleanFromEnv.default(true),
-  // Route-convergence experiment: for an explicit allowlist, direct/fast
-  // replies stop spawning chat specialists; deep/lookup keep only work
-  // justified by their route. Default remains legacy.
-  MULTI_AGENT_ROUTE_CONVERGENCE_ENABLED: booleanFromEnv.default(false),
-  MULTI_AGENT_ROUTE_CHAT_IDS: z
-    .string()
-    .default('')
-    .transform((s) => {
-      const t = s.trim();
-      if (!t) return [] as number[];
-      return t.split(',').map((x) => Number(x.trim())).filter((n) => Number.isSafeInteger(n) && n !== 0);
-    }),
-  // Phase 3 核查员:核查研究员产出(lookup + deep 路径跑,有研究员素材才跑)。
-  MULTI_AGENT_CHECKER_ENABLED: booleanFromEnv.default(true),
-  MULTI_AGENT_CHECKER_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
-  // Phase 4 Critic:草稿二审,不行回炉(deep 总是跑;lookup 默认关)。回炉轮数上限。
-  MULTI_AGENT_CRITIC_ENABLED: booleanFromEnv.default(true),
-  MULTI_AGENT_CRITIC_ON_LOOKUP: booleanFromEnv.default(false),
-  MULTI_AGENT_CRITIC_MAX_ROUNDS: z.coerce.number().int().positive().default(2),
-  MULTI_AGENT_CRITIC_TIMEOUT_MS: z.coerce.number().int().positive().default(8000),
-  // 人设一致性 Critic:每条回复都查"有没有叫错主人/破人设/破关系",有问题回炉 1 次。
-  // 跟深度 Critic(查事实/跑题)分工:这个专攻人设/关系,全路由跑。
-  MULTI_AGENT_PERSONA_CRITIC_ENABLED: booleanFromEnv.default(true),
-  MULTI_AGENT_PERSONA_CRITIC_TIMEOUT_MS: z.coerce.number().int().positive().default(6000),
-  // Best-of-N 写手:生成 N 稿,选择器挑最贴的发。N=1 关闭。写手 token ×N。
-  // 默认 1。best-of-N 对 direct 闲聊路由没有降级(orchestrator.ts:281),等于让一个
-  // maxTokens:20 的小选择器在两条猫娘语气短句里挑一条,代价是写手 token ×2 —— 而写手是
-  // 全链最贵的一次调用(5 层 system ≈ 19KB ≈ ~5k token + user turn ~3k)。需要多稿时按
-  // 按需在具体群/场景提升,而不是全局常开。
-  WRITER_BEST_OF_N: z.coerce.number().int().positive().default(1),
-  WRITER_SELECTOR_ENABLED: booleanFromEnv.default(true),
-  WRITER_SELECTOR_TIMEOUT_MS: z.coerce.number().int().positive().default(6000),
   // 实时学习:每条回复后异步抽"这轮聊了啥/跟此人关系有没有变化"写 episode + 关系。
   // 替代部分批量 cron,记忆更鲜活。fire-and-forget,不阻塞回复。
   REALTIME_LEARN_ENABLED: booleanFromEnv.default(true),

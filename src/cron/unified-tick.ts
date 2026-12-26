@@ -15,6 +15,7 @@ import { getRecent } from '../pipeline/context/manager.js';
 import { callWithFallback } from '../ai/fallback.js';
 import { env } from '../env.js';
 import { logger } from '../shared/logger.js';
+import { logTextMeta } from '../shared/log-text.js';
 import { isAsleep } from '../tracking/sleep.js';
 import { isWithinActiveHours } from './active-hours.js';
 import { classifyCognitiveRoute, shouldApplyCognitiveRoute, type CognitiveRoutingDecision } from '../agent/cognitive-routing.js';
@@ -23,6 +24,7 @@ import { checkProactiveActivation } from './activation-policy.js';
 import { prepareBackgroundTask } from '../agent/background-publication.js';
 import { commitChannelPost, evaluateChannelGate, holdChannelAccounting, readChannelPosture, releaseChannelPost, reserveChannelPost, resolveConfiguredDestination, type ChannelReservation } from './channel-chat.js';
 import { deliveryFailureStatus } from '../shared/delivery-result.js';
+import { isTelegramTextDenied } from '../bot/sender/text-rights.js';
 
 // The global planner can choose a different destination, so it cannot receive
 // DM or sensitive-group content. Those chats keep their own scoped Meta context.
@@ -84,7 +86,7 @@ export interface WorldState {
   masterLastText: string;
   /** kind='channel' 的条目是日记广播频道（channel-as-chat）：没有成员消息，
    *  silentSec 指距上次发帖，lastTexts 恒空。缺省即普通群。 */
-  groups: { chatId: number; silentSec: number; lastTexts: string; botSilentSec?: number; kind?: 'group' | 'channel' }[];
+  groups: { chatId: number; silentSec: number; lastTexts: string; botSilentSec?: number; kind?: 'group' | 'channel'; postsToday?: number }[];
   /** Legacy input only. Unverified original messages are never global share candidates. */
   shareCandidates?: { fromChatId: number; messageId: number; text: string; score: number }[];
   /** 3+ 天没出现的熟面孔(交互≥5 次)——"想起某人"的数据源。 */
@@ -184,7 +186,7 @@ export async function buildWorldState(): Promise<WorldState> {
     for (const chatId of chatIds) {
       if (groups.length >= 5) break;
       if (configuredDestinationId !== null && configuredDestination?.kind !== 'group' && chatId === configuredDestinationId) continue;
-      if (!isGlobalPlanningChat(chatId)) continue;
+      if (!isGlobalPlanningChat(chatId) || await isTelegramTextDenied(chatId)) continue;
       try {
         const recent = await getRecent(chatId, 6);
         if (!recent.length) continue;
@@ -215,7 +217,7 @@ export async function buildWorldState(): Promise<WorldState> {
     if (verifiedChannelId !== null && isGlobalPlanningChat(verifiedChannelId)) {
       const posture = await readChannelPosture(now);
       const silentSec = posture.lastPostAtSec !== null ? now - posture.lastPostAtSec : Number.POSITIVE_INFINITY;
-      groups.push({ chatId: verifiedChannelId, silentSec, lastTexts: '', botSilentSec: silentSec, kind: 'channel' });
+      groups.push({ chatId: verifiedChannelId, silentSec, lastTexts: '', botSilentSec: silentSec, kind: 'channel', postsToday: posture.postsToday });
     }
   } catch { /* 频道条目失败不影响群目标 */ }
 
@@ -536,7 +538,7 @@ const TICK_SYSTEM = `你是一个 AI 猫娘的「节律中枢」。每 5 分钟�
 可选动作（只能选一个）：
 - care_master: 主人沉默很久了，选择在主人私聊里关心一下。只选动作，最终正文由主人私聊的独立上下文生成。**硬规则：主人沉默 <4h、或上次关心 <4h → 禁止选**。禁止追问自己刚做过的自玩产物（头像/工具/沙盒），禁止复读「喜欢吗/要不要再画」。
 - group_speak: 根据群的活跃度、冷场时间和公开资讯，选择一个适合自然开口的目标群。chatId=目标群。只做调度，话题和正文由目标群独立上下文生成，仍可决定保持安静。**没料的硬冒泡不如安静**。
-- 频道例外：世界状态里标了「广播频道」的那个目标不是群聊——没人会在那里接话，选它 = 发一条能独立成帖的广播（近事分享/随笔/想法），不是聊天。它的门槛比群高得多：没有真想说的就不要选它，宁可 quiet。
+- 频道例外：世界状态里标了「广播频道」的那个目标不是群聊——没人会在那里接话，选它 = 发一条能独立成帖的广播（近事分享/随笔/想法），不是聊天（选频道发帖时 action 仍填 "group_speak"、chatId 填该频道的负数 ID）。它的门槛比群高得多：没有真想说的就不要选它，宁可 quiet。
 - remember_user: 世界状态里有熟面孔好几天没出现了，在对应群里自然地提一句。只选 chatId；实际称呼和缺席天数由目标会话的宿主查询提供，不编造人名。这是"想起朋友"不是"查户口"。没有缺席记录时不该选。
 - self_play: 大家都沉默、自己也休息够了，自己找点事做（写代码/探索/搜点有意思的东西）。idea+plan。自玩是私下练习，别为了表演而自玩；但玩出了真有意思的东西（画了好玩的/挖到冷知识/写成个小工具）可以自然地分享给群里或主人一次。
 - check_goal: 有到期关注目标，去查查进展。goalId。
@@ -565,7 +567,7 @@ function projectGlobalPlanningState(state: WorldState): WorldState {
     hourBeijing: state.hourBeijing,
     masterSilentSec: state.masterSilentSec,
     masterLastText: '',
-    groups: state.groups.map(g => ({ chatId: g.chatId, silentSec: g.silentSec, botSilentSec: g.botSilentSec, lastTexts: '', ...(g.kind ? { kind: g.kind } : {}) })),
+    groups: state.groups.map(g => ({ chatId: g.chatId, silentSec: g.silentSec, botSilentSec: g.botSilentSec, lastTexts: '', ...(g.kind ? { kind: g.kind } : {}), ...(g.postsToday !== undefined ? { postsToday: g.postsToday } : {}) })),
     absentUsers: (state.absentUsers ?? []).map(u => ({ chatId: u.chatId, uid: u.uid, absentDays: u.absentDays, name: '' })),
     dueGoals: state.dueGoals.map(g => ({ id: g.id, topic: '(在目标会话内读取)', lastFinding: null })),
     dueDebts: (state.dueDebts ?? []).map(d => ({ id: d.id, kind: 'scoped', chatId: d.chatId, statement: '' })),
@@ -589,7 +591,7 @@ export async function decideTick(state: WorldState): Promise<TickVerdict> {
   const groupLines = state.groups.length
     ? state.groups
         .map((g) => g.kind === 'channel'
-          ? `  频道 ${g.chatId}（你的广播频道，不是群聊）: ${Number.isFinite(g.silentSec) ? `上次发帖 ${Math.floor(g.silentSec / 60)} 分钟前` : '还没发过帖'}。这里没有人聊天，要发就发能独立成帖的内容，且远比群聊稀少。`
+          ? `  频道 ${g.chatId}（你的广播频道，不是群聊）: 今日已发 ${g.postsToday ?? 0}/${env().CHANNEL_CHAT_DAILY_MAX} 条， ${Number.isFinite(g.silentSec) ? `上次发帖 ${Math.floor(g.silentSec / 60)} 分钟前` : '还没发过帖'}。这里没有人聊天，要发就发能独立成帖的内容，且远比群聊稀少。`
           : `  群 ${g.chatId}: 沉默 ${Math.floor(g.silentSec / 60)} 分钟。最近: ${g.lastTexts.slice(0, 150)}`)
         .join('\n')
     : '  (无活跃群)';
@@ -761,7 +763,7 @@ export async function decideTick(state: WorldState): Promise<TickVerdict> {
       // 要判断外壳超时该放多宽，需要分布，不是平均值。
       logger.info({ attempt, latencyMs: res.latencyMs, parsed: verdict !== null }, 'tick decision call finished');
       if (verdict) return verdict;
-      logger.warn({ attempt, raw: (res.content ?? '').slice(0, 120) }, 'tick verdict unparseable, retrying');
+      logger.warn({ attempt, ...logTextMeta(res.content ?? '', 120) }, 'tick verdict unparseable, retrying');
     }
     return { action: { type: 'quiet', reason: 'parse_failed' }, reason: 'parse_failed' };
   } catch (err) {
@@ -1356,10 +1358,6 @@ async function executeVerdict(verdict: TickVerdict, state: WorldState): Promise<
     }
 
     case 'self_play': {
-      if (!e.META_SUBAGENT_ENABLED) {
-        logger.debug('unified tick: self_play requires the CodeAct worker');
-        return;
-      }
       if (state.selfPlayCooldownLeftSec > 0) {
         logger.info('unified tick: self_play vetoed by cooldown');
         return;
@@ -1398,10 +1396,6 @@ async function executeVerdict(verdict: TickVerdict, state: WorldState): Promise<
     }
 
     case 'check_goal': {
-      if (!e.META_SUBAGENT_ENABLED) {
-        logger.debug('unified tick: goal checks require the CodeAct worker');
-        return;
-      }
       if (!state.dueGoals.some((g) => g.id === a.goalId)) {
         logger.info({ goalId: a.goalId }, 'unified tick: check_goal rejected — not due');
         return;
@@ -1453,7 +1447,7 @@ async function executeVerdict(verdict: TickVerdict, state: WorldState): Promise<
           status: 'queued',
         },{kind:'goal',key:String(goal.id),sinceAt:(goal.last_check_at ?? goal.created_at) * 1000}));
         if (!e.BACKGROUND_PUBLICATION_ENABLED) await markProactiveSent(targetChat, 'unified-tick-goal');
-        logger.info({ goalId: goal.id, topic: goal.topic.slice(0, 60) }, 'unified tick: goal check dispatched');
+        logger.info({ goalId: goal.id, ...logTextMeta(goal.topic, 60) }, 'unified tick: goal check dispatched');
       } catch (err) {
         logger.warn({ err, goalId: a.goalId }, 'unified tick: check_goal failed');
       }
@@ -1487,15 +1481,14 @@ export async function runUnifiedTick(): Promise<void> {
       return;
     }
     const state = await buildWorldState();
-    // AGI L5 L3: 群氛围推断 —— 活跃群且 norms 过期/缺失时补一次(便宜链,失败静默)。
-    // H4.2: buildWorldState 只取 6 条(3 条拼 lastTexts, recent.slice(-3))，
-    // 拼完 split('\n') 只剩 1 行 → recent.length>=5 恒假 → norms 表线上 0 行。
-    // 改直查 getRecent 30 条，够 5 条才 infer。
+    const verdict = await decideTick(state);
+    await executeVerdict(verdict, state);
+    // AGI L5 L3: 群氛围推断 —— 放在主决策之后，避免后台抢并发位；每次 tick 最多触发 1 个群。
     if (e.GROUP_NORMS_ENABLED) {
       try {
-        const { needsRefresh, inferGroupNorms } = await import('../agent/group-norms.js');
+        const { shouldScheduleGroupNormsRefresh, inferGroupNorms } = await import('../agent/group-norms.js');
         for (const g of state.groups ?? []) {
-          if (!needsRefresh(g.chatId, e.GROUP_NORMS_TTL_HOURS * 3600)) continue;
+          if (!shouldScheduleGroupNormsRefresh(g.chatId, e.GROUP_NORMS_TTL_HOURS * 3600)) continue;
           let recent: string[] = [];
           try {
             const msgs = await getRecent(g.chatId, 30);
@@ -1506,14 +1499,13 @@ export async function runUnifiedTick(): Promise<void> {
           } catch { /* keep empty */ }
           if (recent.length >= 5) {
             void inferGroupNorms({ chatId: g.chatId, recentMessages: recent }).catch(() => {});
+            break;
           }
         }
       } catch (err) {
         logger.warn({ err }, 'group norms refresh failed');
       }
     }
-    const verdict = await decideTick(state);
-    await executeVerdict(verdict, state);
   } catch (err) {
     logger.warn({ err }, 'runUnifiedTick failed');
   }

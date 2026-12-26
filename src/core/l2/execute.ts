@@ -120,7 +120,7 @@ const TOOLS: Record<string, ToolFn> = {
 
 /**
  * 真执行一条 authorized_intent。
- * Core loop 的 readonly intent 在 Agency migration 可用时优先走
+ * Agency adapter 的 readonly intent 在 migration 可用时走
  * `executeAuthorizedIntentViaAgency`；这里保留作写类动作和旧库兼容回退。
  * 前置：intent 必须 open/approved（approve 里验）；irreversible 必须 gateConfirm 过。
  * 后置：成功 → receipt（dryRun:false）+ intent consumed；失败 → receipt（ok:false）+ intent 保持（可重试一次，由调用方决定）。

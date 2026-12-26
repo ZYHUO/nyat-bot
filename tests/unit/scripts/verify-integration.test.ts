@@ -39,7 +39,7 @@ describe('explicit offline integration verification', () => {
     try {
       const audit = join(temporary, 'audit.jsonl');
       const script = `const net=require('node:net'),dgram=require('node:dgram');
-        let denied=0;try{net.connect({host:'127.0.0.1',port:6379});}catch(e){if(e.message==='OFFLINE_INTEGRATION_NETWORK_DENIED')denied++;}
+        let denied=0;try{net.connect({host:'127.0.0.1',port:36380});}catch(e){if(e.message==='OFFLINE_INTEGRATION_NETWORK_DENIED')denied++;}
         const udp=dgram.createSocket('udp4');try{udp.send('fixture',53,'127.0.0.1');}catch(e){if(e.message==='OFFLINE_INTEGRATION_NETWORK_DENIED')denied++;}finally{udp.close();}
         net.connect({path:'fixture-unopened-local-pipe'}).on('error',e=>{if(e.code!=='ECONNREFUSED'||denied!==2)process.exitCode=1;else console.log('boundaries-held');});`;
       const result = spawnSync(process.execPath, ['--import', pathToFileURL(resolve('scripts/offline-network-guard.mjs')).href, '-e', script],

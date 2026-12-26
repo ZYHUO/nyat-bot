@@ -122,7 +122,7 @@ export async function isBedtimeHeld(): Promise<boolean> {
 
 /**
  * 是否在睡(排程口径,**不含** DM 临时唤醒)。主动 cron(idle/proactive-scan/pm-nudge/
- * network-burst/reactions/self-continue 等)用这个 → 半夜被 DM 唤醒时也不会去主动外联。
+ * network-burst 等)用这个 → 半夜被 DM 唤醒时也不会去主动外联。
  * 「回应群里来消息」的睡眠门走 pipeline 的 getSleepPhase()(默认 respectGlobalWake=true)。
  */
 export async function isAsleep(now: Date = new Date()): Promise<boolean> {

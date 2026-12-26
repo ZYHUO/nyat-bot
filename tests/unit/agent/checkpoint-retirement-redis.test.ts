@@ -27,8 +27,9 @@ import { loadCodeActTask } from '../../../src/subagent/task-store.js';
 
 // Opt-in, port=0 Unix-socket test server. Never reads existing REDIS_URL/data.
 const serverPath = process.env['NYATBOT_TEST_REDIS_SERVER'];
+const requireRedis = process.env['NYATBOT_REQUIRE_REDIS_TEST'] === '1';
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-describe.skipIf(!serverPath)('checkpoint hold retirement against isolated Redis and real executor', () => {
+describe.skipIf(!serverPath && !requireRedis)('checkpoint hold retirement against isolated Redis and real executor', () => {
   let child: ChildProcess | undefined, dir: string | undefined, redis: Redis;
   let db: Database.Database;
   const task = (): DispatchTask => ({ id: 'resumed', chatId: 42, createdAt: 101000, status: 'waiting_user', segment: 2,
@@ -43,7 +44,9 @@ describe.skipIf(!serverPath)('checkpoint hold retirement against isolated Redis 
     return raw;
   }
   beforeAll(async () => {
-    if (!serverPath || !isAbsolute(serverPath)) throw new Error('Test Redis path must be absolute');
+    if (!serverPath || !isAbsolute(serverPath)) {
+      throw new Error('NYATBOT_REQUIRE_REDIS_TEST=1 requires an absolute NYATBOT_TEST_REDIS_SERVER path');
+    }
     db = new Database(':memory:');
     db.exec(readFileSync('migrations/0136_onebot_assignments.sql', 'utf8'));
     dir = await mkdtemp(join(tmpdir(), 'nyat-cp-retire-'));
@@ -165,7 +168,7 @@ describe.skipIf(!serverPath)('checkpoint hold retirement against isolated Redis 
 
   it('activation-invalid inputs keep the original task and active indexes untouched', async () => {
     const raw = await seed();
-    f.config.META_SUBAGENT_ENABLED = false;
+    f.config.CODEACT_ISOLATION_ENABLED = false;
     await runCodeActTask(task());
     expect(await redis.hget('xxb:codeact:tasks', 'resumed')).toBe(raw);
     expect(await redis.get(key)).toBe('resumed');

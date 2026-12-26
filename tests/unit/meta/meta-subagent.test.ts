@@ -1,5 +1,15 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
+vi.mock('../../../src/env.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../../src/env.js')>();
+  return { ...actual, env: () => ({ ...actual.env(), META_L0_COALESCE_MS: 0, META_DIRECT_COALESCE_MS: 0,
+    META_PENDING_INTENT_ENABLED: false, CODEACT_ISOLATION_ENABLED: false }) };
+});
+vi.mock('../../../src/platform/onebot-notices.js', () => ({ isOneBotMessageRecalled: () => false }));
+vi.mock('../../../src/meta/answered.js', () => ({
+  isMessageAnswered: async () => false,
+  batchMessagesAnswered: async () => new Set<string>(),
+}));
 const redisLists = new Map<string, string[]>();
 vi.mock('../../../src/db/redis.js', () => ({
   getRedis: () => ({
@@ -54,6 +64,12 @@ vi.mock('../../../src/db/redis.js', () => ({
     },
     async llen(key: string) {
       return (redisLists.get(key) ?? []).length;
+    },
+    async hgetall() {
+      return {};
+    },
+    async hdel() {
+      return 1;
     },
     async del(key: string) {
       redisLists.delete(key);

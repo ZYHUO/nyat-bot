@@ -132,11 +132,19 @@ export function retractMemorySources(ids: string[], now = Date.now()): number {
   const db = getDb();
   return durableTransaction(() => {
     let count = 0;
+    const byLegacyId = db.prepare('SELECT * FROM memory_sources WHERE legacy_id=?');
+    const byProjectionId = db.prepare(`SELECT s.* FROM memory_sources s
+      JOIN memory_projection_jobs j ON j.source_id=s.source_id WHERE j.projection_id=?`);
+    const insertRetraction = db.prepare('INSERT OR IGNORE INTO memory_retractions VALUES (?,?)');
+    const updateTombstone = db.prepare("UPDATE memory_sources SET tombstone=1,version=version+1,body_json='{}',text_body='',updated_at=? WHERE source_id=?");
     for (const id of new Set(ids)) {
-      const rows = db.prepare(`SELECT DISTINCT s.* FROM memory_sources s LEFT JOIN memory_projection_jobs j ON j.source_id=s.source_id
-        WHERE s.legacy_id=? OR j.projection_id=?`).all(id, id) as MemorySource[];
-      if (/^-?\d+_\d+$/.test(id)) db.prepare('INSERT OR IGNORE INTO memory_retractions VALUES (?,?)').run(id, now);
-      if (rows.length === 0 && /^-?\d+_\d+$/.test(id)) {
+      // Keep both lookups indexable. A single OR across legacy_id and
+      // projection_id made SQLite scan memory_sources once per forgotten id;
+      // a 500-id chat then blocked the event loop for minutes on production.
+      const rows = [...byLegacyId.all(id), ...byProjectionId.all(id)] as MemorySource[];
+      const uniqueRows = [...new Map(rows.map(row => [row.source_id, row])).values()];
+      if (/^-?\d+_\d+$/.test(id)) insertRetraction.run(id, now);
+      if (uniqueRows.length === 0 && /^-?\d+_\d+$/.test(id)) {
         const [chatId, messageId] = id.split('_').map(Number);
         const scope = resolveConversationScope(chatId!);
         if (scope?.accountId && Number.isSafeInteger(messageId) && messageId! > 0) {
@@ -145,16 +153,18 @@ export function retractMemorySources(ids: string[], now = Date.now()): number {
           db.prepare(`INSERT OR IGNORE INTO memory_sources
             (source_id,legacy_id,platform,account_id,chat_id,message_id,body_json,text_body,visibility,version,event_order_ms,received_at,tombstone,updated_at)
             VALUES (?,?,?,?,?,?,'{}','','private',1,0,?,1,?)`).run(sourceId,id,scope.platform,scope.accountId,chatId,messageId,now,now);
-          rows.push(getMemorySource(sourceId)!);
+          uniqueRows.push(getMemorySource(sourceId)!);
         }
       }
-      for (const source of rows) {
-        db.prepare('INSERT OR IGNORE INTO memory_retractions VALUES (?,?)').run(source.legacy_id, now);
+      for (const source of uniqueRows) {
+        insertRetraction.run(source.legacy_id, now);
         if (!source.tombstone) {
-          db.prepare("UPDATE memory_sources SET tombstone=1,version=version+1,body_json='{}',text_body='',updated_at=? WHERE source_id=?").run(now, source.source_id);
+          updateTombstone.run(now, source.source_id);
           count++;
         }
-        enqueue(getMemorySource(source.source_id)!, now);
+        enqueue(source.tombstone ? source : {
+          ...source, tombstone: 1, version: source.version + 1, body_json: '{}', text_body: '', updated_at: now,
+        }, now);
       }
     }
     return count;

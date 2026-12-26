@@ -48,7 +48,7 @@ describe('撞名命令的代发守卫', () => {
   });
 
   it('③ 不撞名的命令不需要这道守卫（照常放行）', () => {
-    expect(allowsDelegation('查一下 8.8.8.8 是哪里的', '/geo', 'uzumaru_geoip_bot')).toBe(true);
+    expect(allowsDelegation('查一下 8.8.8.8 是哪里的', '/geo', 'example_geoip_bot')).toBe(true);
     expect(allowsDelegation('随便一句提到 stock 的话', '/stock', 'uzumaru_bot')).toBe(true);
   });
 

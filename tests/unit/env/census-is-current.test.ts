@@ -3,7 +3,9 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-const python = process.env.NYATBOT_TEST_PYTHON ?? 'python3';
+import { testPythonEnv } from '../test-python.js';
+const pythonEnv = testPythonEnv();
+const python = pythonEnv.NYATBOT_TEST_PYTHON ?? 'python3';
 
 /**
  * docs/flag-census.md 必须是最新的（round 128）。
@@ -69,7 +71,7 @@ function runFixture(args: string[] = [], operatorInput?: string) {
     if (operatorInput !== undefined) fs.writeFileSync(join(directory, 'operator-input.conf'), operatorInput);
     const output = execFileSync(python, ['scripts/flag-census.py', ...args], {
       cwd: directory, encoding: 'utf8',
-      env: { ...process.env, TMPDIR: join(directory, 'temp'), TMP: join(directory, 'temp'), TEMP: join(directory, 'temp') },
+      env: { ...pythonEnv, TMPDIR: join(directory, 'temp'), TMP: join(directory, 'temp'), TEMP: join(directory, 'temp') },
     });
     return {
       output,

@@ -143,7 +143,7 @@ describe('applySandboxAvailabilityNotes', () => {
 // 所以这里直接从 executor.ts 里把模板原文掏出来跑一遍：这是唯一能证明
 // "改写对当前这份 prompt 真的生效"的办法。
 describe('组合：真 EXECUTOR_SYSTEM 过改写器', () => {
-  const src = readFileSync('src/subagent/executor.ts', 'utf8');
+  const src = readFileSync('src/subagent/executor-system.ts', 'utf8');
   // 终止反引号独占一行（prompt 里的反引号全都转义成 \`），所以用 \n`; 收尾。
   const m = src.match(/const EXECUTOR_SYSTEM = `([\s\S]*?)\n`;/);
   const REAL = m ? m[1]!.replace(/\\`/g, '`') : '';

@@ -168,13 +168,13 @@ export function moodPromptHint(state: MoodState): string {
     case 'good':
       return '你现在比平时松弛一点，可以顺着眼前的话自然聊';
     case 'down':
-      return '你此刻有点低落，想慢一点说';
+      return '你此刻有点低落，想慢一点说；如果话题真的让你难过，也可以直接承认，不必装没事';
     case 'grumpy':
-      return '你此刻有些烦躁，想缓一缓、少说几句';
+      return '你此刻有些烦躁，先别把火发到无关的人身上；可以说清具体哪件事让你不舒服，也可以先缓一缓';
     case 'calm':
       return subtle ? (state.valence > 0
         ? '你心里有一点舒展，不需要特意把这种小变化说出来'
-        : '你心里有一点紧绷，想先缓一缓') : '';
+        : '你心里有一点紧绷，可以慢一点、少说几句，也可以直接说出具体担心') : '';
     default:
       return '';
   }

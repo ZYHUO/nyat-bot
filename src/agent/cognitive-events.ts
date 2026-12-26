@@ -42,6 +42,12 @@ export type CognitiveEventType =
   | 'action_circuit_proposed'
   | 'action_circuit_evaluated'
   | 'action_circuit_published'
+  | 'action_circuit_rolled_back'
+  // Unified cognitive receipts: one root correlation ties ingress, dispatch,
+  // delivery and silence into a single idempotent causal stream.
+  | 'action_receipt'
+  | 'delivery_receipt'
+  | 'silence_receipt'
   | 'capability_observed'
   | 'social_prediction'
   | 'cognitive_trigger'
@@ -172,6 +178,10 @@ const EVENT_TYPES: ReadonlySet<string> = new Set([
   'action_circuit_proposed',
   'action_circuit_evaluated',
   'action_circuit_published',
+  'action_circuit_rolled_back',
+  'action_receipt',
+  'delivery_receipt',
+  'silence_receipt',
   'capability_observed',
   'social_prediction',
   'cognitive_trigger',

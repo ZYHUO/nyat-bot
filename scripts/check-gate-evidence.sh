@@ -3,7 +3,7 @@
 #
 # 四个闸的"拦住 0 次"我每轮都要手动 grep + 数分母，而分母经常 <20。
 # 这个脚本把判断固化。其中 ② 已被生产验证（round 86：部署后 1 分钟
-# 就挡住一次 uzumaru_geoip_bot）。
+# 就挡住一次 example_geoip_bot）。
 #
 # round 131：① 也有了生产证据（2 次拦下"同锚点同句重发"）。
 set -uo pipefail

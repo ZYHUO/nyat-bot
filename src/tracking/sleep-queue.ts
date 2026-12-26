@@ -13,7 +13,6 @@
 
 import { getRedis } from '../db/redis.js';
 import { logger } from '../shared/logger.js';
-import { isTurnActorChat } from '../pipeline/turn/flags.js';
 import { isMetaSubagentChat } from '../meta/flags.js';
 import type { PendingEntry } from '../pipeline/turn/types.js';
 
@@ -21,6 +20,19 @@ const QKEY = (chatId: number): string => `xxb:sleep:pendingq:${chatId}`;
 const INDEX_KEY = 'xxb:sleep:pendingq:chats';
 const MAX_PER_CHAT = 8;
 const TTL_SEC = 18 * 3600;
+const TAKE_PENDING_LUA = `
+local items = redis.call('LRANGE', KEYS[1], 0, -1)
+redis.call('DEL', KEYS[1])
+redis.call('SREM', KEYS[2], ARGV[1])
+return items
+`;
+const PRUNE_EMPTY_PENDING_LUA = `
+if redis.call('LLEN', KEYS[1]) == 0 then
+  redis.call('SREM', KEYS[2], ARGV[1])
+  return 1
+end
+return 0
+`;
 
 export interface SleepPendingItem {
   entry: PendingEntry;
@@ -34,13 +46,13 @@ export const ADDRESSED_RULES_FOR_PRIORITY = new Set([
   'private_chat',
 ]);
 
-/** True if catch-up can replay via turn-actor OR Meta Attention re-ingest. */
+/** True if catch-up can replay through Meta Attention. */
 export function isSleepReplayableChat(chatId: number): boolean {
-  return isTurnActorChat(chatId) || isMetaSubagentChat(chatId);
+  return isMetaSubagentChat(chatId);
 }
 
 /**
- * 入队一条睡眠欠账。turn-actor 群走 wait-resume；Meta 群起床后 Attention 重投。
+ * 入队一条睡眠欠账；起床后由 Meta Attention 重投。
  */
 export async function pushSleepPending(chatId: number, item: SleepPendingItem): Promise<boolean> {
   if (!isSleepReplayableChat(chatId)) {
@@ -93,8 +105,9 @@ export async function listSleepPendingChats(): Promise<number[]> {
 export async function takeSleepPending(chatId: number): Promise<SleepPendingItem[]> {
   try {
     const redis = getRedis();
-    const raw = await redis.lrange(QKEY(chatId), 0, -1);
-    await clearSleepPending(chatId);
+    // Read and clear atomically: a push between LRANGE and DEL would otherwise
+    // erase a message that was never included in this catch-up batch.
+    const raw = await redis.eval(TAKE_PENDING_LUA, 2, QKEY(chatId), INDEX_KEY, String(chatId)) as string[];
     const items: SleepPendingItem[] = [];
     for (const r of raw) {
       try {
@@ -118,7 +131,7 @@ export async function peekSleepQueues(): Promise<{ chatId: number; lastTs: numbe
     try {
       const raw = await getRedis().lrange(QKEY(chatId), 0, -1);
       if (raw.length === 0) {
-        await getRedis().srem(INDEX_KEY, String(chatId)).catch(() => {});
+        await getRedis().eval(PRUNE_EMPTY_PENDING_LUA, 2, QKEY(chatId), INDEX_KEY, String(chatId));
         continue;
       }
       let lastTs = 0;

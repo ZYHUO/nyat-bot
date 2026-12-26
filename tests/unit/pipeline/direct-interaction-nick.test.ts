@@ -3,7 +3,7 @@ import { detectDirectInteraction } from '../../../src/pipeline/timing/direct-int
 
 const base = {
   botUid: 1,
-  botUsername: 'hunhebi_bot',
+  botUsername: 'example_nyat_bot',
   botNicknames: ['啾咪囝', '啾咪', 'xxb'],
 };
 
@@ -29,7 +29,7 @@ describe('detectDirectInteraction nicknames', () => {
   });
 
   it('@username stays mention', () => {
-    expect(detectDirectInteraction(msg('hey @hunhebi_bot'), base)).toBe('mention');
+    expect(detectDirectInteraction(msg('hey @example_nyat_bot'), base)).toBe('mention');
   });
 
   it('ignores unrelated chatter', () => {

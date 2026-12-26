@@ -68,9 +68,12 @@ export class CooldownTracker {
    */
   async recordFailure(
     model: string,
-    _errorType: string,
+    errorType: string,
     opts?: { threshold?: number; breakerSec?: number; maxSec?: number },
   ): Promise<boolean> {
+    // A local semaphore timeout says nothing about remote model health. Keep
+    // fallback/error metrics, but never let local busy waits poison cooldown.
+    if (errorType === 'AI_CONCURRENCY_BUSY') return false;
     const threshold = opts?.threshold ?? DEFAULT_FAILURE_THRESHOLD;
     const baseSec = opts?.breakerSec ?? DEFAULT_BREAKER_SECONDS;
     const maxSec = opts?.maxSec ?? DEFAULT_BREAKER_MAX_SECONDS;

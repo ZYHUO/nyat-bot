@@ -4,6 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 let db: Database.Database;
 
+vi.mock('../../../src/env.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../../src/env.js')>();
+  return { ...actual, env: () => ({ ...actual.env(), EMOTION_CONTINUITY_ENABLED: false,
+    COGNITIVE_EVENTS_ENABLED: true, COGNITIVE_OUTBOX_ENABLED: false }) };
+});
 vi.mock('../../../src/db/sqlite.js', () => ({ getDb: () => db }));
 vi.mock('../../../src/shared/logger.js', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },

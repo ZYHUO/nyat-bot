@@ -54,7 +54,7 @@ Migration `0072_task_evidence.sql` adds an evaluation sidecar instead of breakin
 ## Run locally
 
 ```bash
-export PATH=/root/.hermes/node/bin:$PATH
+export PATH=/opt/nyatbot-runtime/bin:$PATH
 npm run typecheck
 npm test -- --maxWorkers=2
 ./node_modules/.bin/tsx scripts/eval-agent-evidence.ts

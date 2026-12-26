@@ -61,7 +61,7 @@ vi.mock('../../../src/shared/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
-const GROUP = -1003821093564;
+const GROUP = -1001000000009;
 
 async function makeApi(opts: { maxTextSends?: number; onSend?: () => void }) {
   const { createHostApi } = await import('../../../src/subagent/host-api.js');

@@ -190,6 +190,29 @@ def tree_digest(root, immutable=True):
     return digest.hexdigest(), migration.hexdigest()
 
 
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as source:
+        for block in iter(lambda: source.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def dist_inventory(root):
+    dist = root / 'dist'
+    require(dist.is_dir() and not dist.is_symlink(), 'release_dist_missing')
+    inventory = {}
+    for path in sorted(dist.rglob('*')):
+        info = path.lstat()
+        require(not stat.S_ISLNK(info.st_mode), 'release_dist_symlink')
+        if stat.S_ISREG(info.st_mode):
+            inventory[path.relative_to(dist).as_posix()] = file_sha256(path)
+        else:
+            require(stat.S_ISDIR(info.st_mode), 'release_dist_invalid')
+    require('index.js' in inventory, 'release_dist_index_missing')
+    return inventory
+
+
 def release_path(cfg, release):
     require(isinstance(release, str) and SHA.fullmatch(release), 'invalid_release')
     root = Path(cfg['release_root']) / release
@@ -207,11 +230,13 @@ def seal(cfg, release, contract):
     provenance = read_json(root / 'build-provenance.json', 4096, 0)
     require(provenance == {'version': 1, 'release': release, 'branch': BRANCH}, 'build_provenance_mismatch')
     payload, migrations = tree_digest(root, immutable=False)
+    dist = dist_inventory(root)
     for path in sorted(root.rglob('*'), reverse=True):
         if not path.is_symlink():
             path.chmod(0o555 if path.is_dir() or path.stat().st_mode & 0o111 else 0o444)
     atomic_json(root / MANIFEST, {'version': 1, 'release': release, 'branch': BRANCH,
-                'stateContract': contract, 'payloadHash': payload, 'migrationHash': migrations}, 0o444)
+                'stateContract': contract, 'payloadHash': payload, 'migrationHash': migrations,
+                'dist': dist}, 0o444)
     root.chmod(0o555)
     sync_dir(root)
 
@@ -224,6 +249,9 @@ def verify_release(cfg, release):
     require(not (root / MANIFEST).stat().st_mode & 0o222, 'release_is_writable')
     require(manifest.get('version') == 1 and manifest.get('release') == release
             and manifest.get('branch') == BRANCH, 'invalid_release_manifest')
+    if manifest.get('dist') is not None:
+        require(isinstance(manifest['dist'], dict) and manifest['dist'] == dist_inventory(root),
+                'release_dist_mismatch')
     payload, migrations = tree_digest(root)
     require(manifest.get('payloadHash') == payload and manifest.get('migrationHash') == migrations,
             'release_digest_mismatch')

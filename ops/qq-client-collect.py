@@ -63,7 +63,7 @@ def fetch(destination, preflight=False):
             '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=20',
             '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=3',
             '-o', 'UserKnownHostsFile=' + str(HOSTS), '-i', str(KEY),
-            'root@216.236.7.21', 'nyatbot-qq-preflight-v1' if preflight else 'nyatbot-qq-export-v1']
+            os.environ.get('NYATBOT_QQ_SSH_TARGET', 'root@qq-host.example.internal'), 'nyatbot-qq-preflight-v1' if preflight else 'nyatbot-qq-export-v1']
     with destination.open('xb') as output:
         # The output file limit bounds even a malformed peer before parsing.
         result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=output,

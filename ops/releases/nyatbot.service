@@ -9,8 +9,11 @@ User=nyatbot
 Group=nyatbot
 WorkingDirectory=/var/lib/nyatbot/runtime
 EnvironmentFile=/etc/nyatbot/bot.env
-ExecStart=/usr/bin/python3 /opt/nyatbot-release-control/release-launcher.py /opt/nyatbot-releases /var/lib/nyatbot/runtime /opt/node22/bin/node
-Restart=on-failure
+# 第二道保险：进程本地时区固定北京（应用层已改用 beijingDateKey/formatBeijingTimestamp，不依赖宿主 TZ）。
+Environment=TZ=Asia/Shanghai
+ExecStartPre=/opt/nyatbot-python/bin/python3.12 /opt/nyatbot-release-control/check-python-runtime.py
+ExecStart=/opt/nyatbot-python/bin/python3.12 /opt/nyatbot-release-control/release-launcher.py /opt/nyatbot-releases /var/lib/nyatbot/runtime /opt/nyatbot-runtime/bin/node
+Restart=always
 RestartSec=5
 TimeoutStopSec=150
 KillMode=control-group

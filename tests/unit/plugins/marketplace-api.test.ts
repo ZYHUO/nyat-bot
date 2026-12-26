@@ -53,7 +53,7 @@ function setup() {
     store,
     redis: redis as never,
     bot: { botInfo: { username: 'NyatTestBot' } } as never,
-    config: { enabled: true, adminToken: 'test-admin-token', submitRatePerHour: 5 },
+    config: { enabled: true, adminToken: 'test-admin-token', submitRatePerHour: 5, privateMode: false },
     review,
   });
   return { db, store, redis, review, app };
@@ -94,9 +94,9 @@ describe('createPluginMarketplaceApi', () => {
 
     const install = await app.request('http://localhost/market/api/install/api-market-test');
     const installBody = await install.json();
-    expect(installBody.prompt).toBe('安装插件 api-market-test');
+    expect(installBody.prompt).toBe('安装 mod api-market-test');
     expect(installBody.telegramUrl).toContain('https://t.me/NyatTestBot?text=');
-    expect(decodeURIComponent(installBody.telegramUrl)).toContain('安装插件 api-market-test');
+    expect(decodeURIComponent(installBody.telegramUrl)).toContain('安装 mod api-market-test');
 
     const index = await app.request('http://localhost/market/api/index.json');
     expect(index.status).toBe(200);
@@ -216,7 +216,7 @@ describe('createPluginMarketplaceApi', () => {
       const review = vi.fn(async () => ({ decision: 'approve' as const, risk: 'low' as const, reasons: [], summary: 'Safe.', reviewedAt: Date.now() }));
       createPluginMarketplaceApi({
         store, redis: redis as never, bot: { botInfo: { username: 'NyatTestBot' } } as never,
-        config: { enabled: true, adminToken: 'test-admin-token', submitRatePerHour: 5 }, review,
+        config: { enabled: true, adminToken: 'test-admin-token', submitRatePerHour: 5, privateMode: false }, review,
       });
       await vi.advanceTimersByTimeAsync(1_000);
       await vi.waitFor(() => expect(store.getSubmission(submission.id)?.status).toBe('pending_owner'));
@@ -265,7 +265,7 @@ describe('createPluginMarketplaceApi', () => {
       const review = vi.fn();
       createPluginMarketplaceApi({
         store, redis: redis as never, bot: { botInfo: { username: 'NyatTestBot' } } as never,
-        config: { enabled: true, adminToken: 'test-admin-token', submitRatePerHour: 5 }, review,
+        config: { enabled: true, adminToken: 'test-admin-token', submitRatePerHour: 5, privateMode: false }, review,
       });
       await vi.advanceTimersByTimeAsync(183_000);
       expect(store.getSubmission(submission.id)?.status).toBe('reviewing');
@@ -326,7 +326,7 @@ describe('createPluginMarketplaceApi', () => {
       const review = vi.fn();
       createPluginMarketplaceApi({
         store, redis: redis as never, bot: { botInfo: { username: 'NyatTestBot' } } as never,
-        config: { enabled: true, adminToken: 'test-admin-token', submitRatePerHour: 5 }, review,
+        config: { enabled: true, adminToken: 'test-admin-token', submitRatePerHour: 5, privateMode: false }, review,
       });
       await vi.advanceTimersByTimeAsync(200_000);
       expect(store.getSubmission(submission.id)?.status).toBe('review_failed');
@@ -353,13 +353,13 @@ describe('createPluginMarketplaceApi', () => {
       const redisA = { incr: vi.fn(async () => 1), expire: vi.fn(async () => 1), eval: vi.fn(async () => 1), set: vi.fn(async () => null as unknown as string), get: vi.fn(async () => null) };
       createPluginMarketplaceApi({
         store, redis: redisA as never, bot: { botInfo: { username: 'NyatTestBot' } } as never,
-        config: { enabled: true, adminToken: 'test-admin-token', submitRatePerHour: 5 }, review: vi.fn(),
+        config: { enabled: true, adminToken: 'test-admin-token', submitRatePerHour: 5, privateMode: false }, review: vi.fn(),
       });
       const redisB = { incr: vi.fn(async () => 1), expire: vi.fn(async () => 1), eval: vi.fn(async () => 1), set: vi.fn(async () => 'OK'), get: vi.fn(async () => null) };
       const reviewB = vi.fn(async () => ({ decision: 'approve' as const, risk: 'low' as const, reasons: [], summary: 'Safe.', reviewedAt: Date.now() }));
       createPluginMarketplaceApi({
         store, redis: redisB as never, bot: { botInfo: { username: 'NyatTestBot' } } as never,
-        config: { enabled: true, adminToken: 'test-admin-token', submitRatePerHour: 5 }, review: reviewB,
+        config: { enabled: true, adminToken: 'test-admin-token', submitRatePerHour: 5, privateMode: false }, review: reviewB,
       });
       await vi.advanceTimersByTimeAsync(0);
       expect(store.getSubmission(submission.id)?.status).toBe('pending_owner');
@@ -388,7 +388,7 @@ describe('createPluginMarketplaceApi', () => {
       const redisA = { incr: vi.fn(async () => 1), expire: vi.fn(async () => 1), eval: vi.fn(async () => 1), set: vi.fn(async () => { throw new Error('redis down'); }), get: vi.fn(async () => 'B-lease') };
       createPluginMarketplaceApi({
         store, redis: redisA as never, bot: { botInfo: { username: 'NyatTestBot' } } as never,
-        config: { enabled: true, adminToken: 'test-admin-token', submitRatePerHour: 5 }, review: vi.fn(),
+        config: { enabled: true, adminToken: 'test-admin-token', submitRatePerHour: 5, privateMode: false }, review: vi.fn(),
       });
       let finishReview!: (value: { decision: 'approve'; risk: 'low'; reasons: string[]; summary: string; reviewedAt: number }) => void;
       const pendingReview = new Promise<{ decision: 'approve'; risk: 'low'; reasons: string[]; summary: string; reviewedAt: number }>(resolve => { finishReview = resolve; });
@@ -396,7 +396,7 @@ describe('createPluginMarketplaceApi', () => {
       const reviewB = vi.fn(() => pendingReview);
       createPluginMarketplaceApi({
         store, redis: redisB as never, bot: { botInfo: { username: 'NyatTestBot' } } as never,
-        config: { enabled: true, adminToken: 'test-admin-token', submitRatePerHour: 5 }, review: reviewB,
+        config: { enabled: true, adminToken: 'test-admin-token', submitRatePerHour: 5, privateMode: false }, review: reviewB,
       });
       await vi.advanceTimersByTimeAsync(4_000);
       expect(store.getSubmission(submission.id)?.status).toBe('reviewing');
@@ -525,7 +525,7 @@ describe('createPluginMarketplaceApi', () => {
       store,
       redis: redis as never,
       bot: { botInfo: { username: 'NyatTestBot' } } as never,
-      config: { enabled: true, adminToken: 'test-admin-token', submitRatePerHour: 5 },
+      config: { enabled: true, adminToken: 'test-admin-token', submitRatePerHour: 5, privateMode: false },
       review,
     });
     expect(restarted).toBeDefined();
@@ -547,7 +547,7 @@ describe('createPluginMarketplaceApi', () => {
         store,
         redis: redis as never,
         bot: { botInfo: { username: 'NyatTestBot' } } as never,
-        config: { enabled: true, adminToken: 'test-admin-token', submitRatePerHour: 5 },
+        config: { enabled: true, adminToken: 'test-admin-token', submitRatePerHour: 5, privateMode: false },
         review: (() => new Promise(() => {})) as never,
       });
       await vi.advanceTimersByTimeAsync(45_001);
@@ -679,6 +679,38 @@ describe('createPluginMarketplaceApi', () => {
     });
     expect(approved.status).toBe(200);
     expect(store.listApproved()[0]?.pluginId).toBe('admin-plugin');
+    db.close();
+  });
+
+  it('defaults to a private market and imports only through an authenticated admin route', async () => {
+    const { db, store, redis, review } = setup();
+    const app = createPluginMarketplaceApi({
+      store,
+      redis: redis as never,
+      bot: { botInfo: { username: 'NyatTestBot' } } as never,
+      config: { enabled: true, adminToken: 'test-admin-token', submitRatePerHour: 5 },
+      review,
+    });
+    expect((await app.request('http://localhost/market/api/plugins')).status).toBe(401);
+    expect((await app.request('http://localhost/market/api/submissions', { method: 'POST' })).status).toBe(401);
+
+    const login = await app.request('http://localhost/market/api/admin/login', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: 'test-admin-token' }),
+    });
+    const cookie = login.headers.get('set-cookie')!.split(';')[0]!;
+    expect((await app.request('http://localhost/market/api/submissions', {
+      method: 'POST', headers: { cookie, origin: 'http://localhost' },
+    })).status).toBe(404);
+    const form = new FormData();
+    form.set('file', new File([JSON.stringify(bundle('private-import'))], 'private.mod.json', { type: 'application/json' }));
+    const imported = await app.request('http://localhost/market/api/admin/import', {
+      method: 'POST', headers: { cookie, origin: 'http://localhost' }, body: form,
+    });
+    expect(imported.status).toBe(202);
+    const body = await imported.json();
+    await vi.waitFor(() => expect(store.getSubmission(body.submissionId)?.status).toBe('pending_owner'));
+    expect(review).toHaveBeenCalledTimes(1);
+    expect(store.listApproved()).toEqual([]);
     db.close();
   });
 });

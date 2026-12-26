@@ -37,7 +37,7 @@ vi.mock('../../../src/meta/global-state.js', () => ({
 
 vi.mock('../../../src/db/redis.js', () => ({
   getRedis: () => ({
-    zrange: async () => ['-1003184176508'],
+    zrange: async () => ['-1001000000002'],
     lrange: async () => [],
     set: async () => 'OK',
     get: async () => null,
@@ -102,7 +102,7 @@ describe('dream-journal', () => {
     const { runDreamJournal, dreamJournalPath, normalizeJournalChatId } = await import(
       '../../../src/cron/dream-journal.js'
     );
-    expect(normalizeJournalChatId(3954993432)).toBe(-1003954993432);
+    expect(normalizeJournalChatId(1234567890)).toBe(-1001234567890);
     const path = await runDreamJournal({ slot: 'bedtime' });
     expect(path).toBeTruthy();
     const { readFile } = await import('node:fs/promises');
@@ -139,13 +139,13 @@ describe('dream-journal', () => {
   describe('发布到频道（DREAM_JOURNAL_PUBLISH_CHANNEL）', () => {
     it('flag 开且配了频道 id 时，写完把这一段发到频道', async () => {
       mockEnv.DREAM_JOURNAL_PUBLISH_CHANNEL = true;
-      mockEnv.DREAM_JOURNAL_CHAT_ID = 3954993432;
+      mockEnv.DREAM_JOURNAL_CHAT_ID = 1234567890;
       const { runDreamJournal } = await import('../../../src/cron/dream-journal.js');
       const { sendMessage } = await import('../../../src/bot/sender/telegram.js');
       const path = await runDreamJournal({ slot: 'bedtime' });
       expect(path).toBeTruthy();
       expect(sendMessage).toHaveBeenCalledWith(
-        -1003954993432,
+        -1001234567890,
         expect.stringContaining('📔'),
       );
     });
@@ -156,12 +156,18 @@ describe('dream-journal', () => {
       const { reserveChannelPost, commitChannelPost } = await import('../../../src/cron/channel-chat.js');
       const { runDreamJournal } = await import('../../../src/cron/dream-journal.js');
       const { sendMessage } = await import('../../../src/bot/sender/telegram.js');
+      const { tryWriteDreamJournal } = await import('../../../src/cron/dream-journal.js');
       const path = await runDreamJournal({ slot: 'bedtime', sourceChatId: -100999 });
       expect(path).toBeTruthy();
       expect(sendMessage).toHaveBeenCalledTimes(1);
       expect(sendMessage).toHaveBeenCalledWith(-100999, expect.stringContaining('📔'));
       expect(reserveChannelPost).toHaveBeenCalledOnce();
       expect(commitChannelPost).toHaveBeenCalledWith({ token: 'test-token', nowSec: 1_700_000_000 }, expect.any(Number));
+      const res2 = await tryWriteDreamJournal({ slot: 'morning', sourceChatId: -100999, force: true });
+      expect(res2.wrote).toBe(true);
+      expect(res2.channelPublished).toBe(true);
+      expect(res2.channelId).toBe(-100999);
+      expect(res2.channelMessageId).toBe(1);
     });
 
     it('source 与配置频道相同且频道发布关闭时不绕过门禁直接发送', async () => {
@@ -178,19 +184,21 @@ describe('dream-journal', () => {
 
     it('频道门禁否决时不发送确定性日记', async () => {
       mockEnv.DREAM_JOURNAL_PUBLISH_CHANNEL = true;
-      mockEnv.DREAM_JOURNAL_CHAT_ID = 3954993432;
+      mockEnv.DREAM_JOURNAL_CHAT_ID = 1234567890;
       const { reserveChannelPost } = await import('../../../src/cron/channel-chat.js');
       vi.mocked(reserveChannelPost).mockResolvedValueOnce({ allowed: false, reason: 'daily_cap', retryAfterSec: 3600 });
-      const { runDreamJournal } = await import('../../../src/cron/dream-journal.js');
+      const { tryWriteDreamJournal } = await import('../../../src/cron/dream-journal.js');
       const { sendMessage } = await import('../../../src/bot/sender/telegram.js');
-      const path = await runDreamJournal({ slot: 'bedtime' });
-      expect(path).toBeTruthy();
+      const res = await tryWriteDreamJournal({ slot: 'bedtime', force: true });
+      expect(res.wrote).toBe(true);
+      expect(res.channelPublished).toBe(false);
+      expect(res.channelSkipReason).toBe('daily_cap');
       expect(sendMessage).not.toHaveBeenCalled();
     });
 
     it('确认发送后记账失败不释放频道门禁', async () => {
       mockEnv.DREAM_JOURNAL_PUBLISH_CHANNEL = true;
-      mockEnv.DREAM_JOURNAL_CHAT_ID = 3954993432;
+      mockEnv.DREAM_JOURNAL_CHAT_ID = 1234567890;
       const { commitChannelPost, holdChannelAccounting, releaseChannelPost } = await import('../../../src/cron/channel-chat.js');
       vi.mocked(commitChannelPost).mockResolvedValueOnce(false);
       vi.mocked(releaseChannelPost).mockClear();
@@ -198,19 +206,19 @@ describe('dream-journal', () => {
       const { sendMessage } = await import('../../../src/bot/sender/telegram.js');
       const path = await runDreamJournal({ slot: 'bedtime' });
       expect(path).toBeTruthy();
-      expect(sendMessage).toHaveBeenCalledWith(-1003954993432, expect.stringContaining('📔'));
+      expect(sendMessage).toHaveBeenCalledWith(-1001234567890, expect.stringContaining('📔'));
       expect(releaseChannelPost).not.toHaveBeenCalled();
       expect(holdChannelAccounting).toHaveBeenCalledWith(expect.any(Number), 4 * 3600, 'commit_failed', 'test-token');
     });
 
     it('ambiguous delivery failure holds accounting instead of releasing the gate', async () => {
       mockEnv.DREAM_JOURNAL_PUBLISH_CHANNEL = true;
-      mockEnv.DREAM_JOURNAL_CHAT_ID = 3954993432;
+      mockEnv.DREAM_JOURNAL_CHAT_ID = 1234567890;
       const { holdChannelAccounting, releaseChannelPost } = await import('../../../src/cron/channel-chat.js');
       const { DeliveryError } = await import('../../../src/shared/delivery-result.js');
       const { sendMessage } = await import('../../../src/bot/sender/telegram.js');
       vi.mocked(sendMessage).mockRejectedValueOnce(new DeliveryError({
-        intentId: 'journal-test', revision: 1, status: 'unknown', chatId: -1003954993432,
+        intentId: 'journal-test', revision: 1, status: 'unknown', chatId: -1001234567890,
         parts: [], plannedPartCount: 1, reason: 'timeout',
       }));
       const { runDreamJournal } = await import('../../../src/cron/dream-journal.js');
@@ -221,12 +229,12 @@ describe('dream-journal', () => {
 
     it('does not swallow an accounting-hold failure after ambiguous delivery', async () => {
       mockEnv.DREAM_JOURNAL_PUBLISH_CHANNEL = true;
-      mockEnv.DREAM_JOURNAL_CHAT_ID = 3954993432;
+      mockEnv.DREAM_JOURNAL_CHAT_ID = 1234567890;
       const { holdChannelAccounting, releaseChannelPost } = await import('../../../src/cron/channel-chat.js');
       const { DeliveryError } = await import('../../../src/shared/delivery-result.js');
       const { sendMessage } = await import('../../../src/bot/sender/telegram.js');
       vi.mocked(sendMessage).mockRejectedValueOnce(new DeliveryError({
-        intentId: 'journal-hold-failed', revision: 1, status: 'unknown', chatId: -1003954993432,
+        intentId: 'journal-hold-failed', revision: 1, status: 'unknown', chatId: -1001234567890,
         parts: [], plannedPartCount: 1, reason: 'timeout',
       }));
       vi.mocked(holdChannelAccounting).mockRejectedValueOnce(new Error('hold unavailable'));
@@ -237,12 +245,12 @@ describe('dream-journal', () => {
 
     it('partial acknowledged delivery holds accounting instead of releasing the gate', async () => {
       mockEnv.DREAM_JOURNAL_PUBLISH_CHANNEL = true;
-      mockEnv.DREAM_JOURNAL_CHAT_ID = 3954993432;
+      mockEnv.DREAM_JOURNAL_CHAT_ID = 1234567890;
       const { holdChannelAccounting, releaseChannelPost } = await import('../../../src/cron/channel-chat.js');
       const { DeliveryError } = await import('../../../src/shared/delivery-result.js');
       const { sendMessage } = await import('../../../src/bot/sender/telegram.js');
       vi.mocked(sendMessage).mockRejectedValueOnce(new DeliveryError({
-        intentId: 'journal-partial', revision: 1, status: 'failed', chatId: -1003954993432,
+        intentId: 'journal-partial', revision: 1, status: 'failed', chatId: -1001234567890,
         parts: [{ messageId: 77, text: 'confirmed shard', partIndex: 0 }],
         plannedPartCount: 2, reason: 'later_shard_failed',
       }));
@@ -254,7 +262,7 @@ describe('dream-journal', () => {
 
     it('flag 关时即使配了频道 id 也不发频道', async () => {
       mockEnv.DREAM_JOURNAL_PUBLISH_CHANNEL = false;
-      mockEnv.DREAM_JOURNAL_CHAT_ID = 3954993432;
+      mockEnv.DREAM_JOURNAL_CHAT_ID = 1234567890;
       const { runDreamJournal } = await import('../../../src/cron/dream-journal.js');
       const { sendMessage } = await import('../../../src/bot/sender/telegram.js');
       const path = await runDreamJournal({ slot: 'bedtime' });

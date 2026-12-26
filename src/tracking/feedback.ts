@@ -7,6 +7,7 @@
 
 import { getDb } from '../db/sqlite.js';
 import { logger } from '../shared/logger.js';
+import { logTextMeta } from '../shared/log-text.js';
 import { getActiveTopics } from './topic-registry.js';
 import { recordReward } from './topic-bandit.js';
 import { getForwardSource } from '../pipeline/rhythm/taste.js';
@@ -221,7 +222,7 @@ export function recordReplySentiment(params: {
         correction: true,
       });
     }
-    logger.debug({ userId: params.userId, s, total, text: params.userText.slice(0, 50) }, 'feedback: reply');
+    logger.debug({ userId: params.userId, s, total, ...logTextMeta(params.userText, 50) }, 'feedback: reply');
     // Phase D：预测闭环——reply 情绪回填（无情绪词的追问按轻度正反馈计，followup 本身是 engagement）。
     resolvePrediction({
       chatId: params.chatId,

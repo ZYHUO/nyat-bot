@@ -16,13 +16,11 @@ import { getChatAliases } from '../../knowledge/person-aliases.js';
 import { getAll, getGroupMembers, addAssistant } from '../context/manager.js';
 import { getBot } from '../../bot/bot.js';
 import { logger } from '../../shared/logger.js';
+import { formatBeijingTimestamp } from '../../shared/beijing-time.js';
 
-// 进程 TZ=Asia/Shanghai(systemd Environment),与 slim.ts 的上下文时间戳
-// 同源 —— 不要用 toISOString(UTC),摘要/记忆里的时间会和正文差 8 小时。
+// 与 slim.ts 的上下文时间戳同源：显式北京时间，不依赖宿主 TZ。
 function fmtTs(tsSec: number): string {
-  const d = new Date(tsSec * 1000);
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return formatBeijingTimestamp(tsSec);
 }
 
 // AI SDK v4:工具 execute 抛异常会让**整个** generateText reject(已查

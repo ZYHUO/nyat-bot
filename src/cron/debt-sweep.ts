@@ -10,6 +10,7 @@
 // ────────────────────────────────────────
 
 import { logger } from '../shared/logger.js';
+import { logTextMeta } from '../shared/log-text.js';
 
 export interface DebtSweepResult {
   expired: number;
@@ -26,7 +27,7 @@ export async function runDebtSweep(): Promise<DebtSweepResult> {
     result.dueCount = due.length;
     if (due.length > 0) {
       logger.info(
-        { due: due.map((d) => ({ id: d.id, kind: d.kind, statement: d.statement.slice(0, 60) })) },
+        { due: due.map((d) => ({ id: d.id, kind: d.kind, ...logTextMeta(d.statement, 60) })) },
         'debt-sweep: due debts pending repayment',
       );
     }

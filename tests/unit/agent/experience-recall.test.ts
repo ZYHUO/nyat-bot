@@ -19,7 +19,7 @@ vi.mock('../../../src/db/sqlite.js', () => ({ getDb: () => db }));
 
 const { findRelevantExperience } = await import('../../../src/agent/episodes.js');
 
-const BOT = 'hunhebi_bot';
+const BOT = 'example_nyat_bot';
 
 function seed(content: string, tags = '[]'): void {
   db.prepare(

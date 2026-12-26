@@ -57,7 +57,7 @@ vi.mock('../../../src/bot/sender/telegram.js', () => ({
   }),
 }));
 vi.mock('../../../src/bot/bot.js', () => ({
-  getBotUsername: () => 'hunhebi_bot',
+  getBotUsername: () => 'example_nyat_bot',
   getBotUid: () => 999,
 }));
 
@@ -78,7 +78,7 @@ beforeEach(() => {
   db.exec(readFileSync('migrations/0038_bot_command_profiles.sql', 'utf8'));
 });
 
-const CHAT = -1003184176508;
+const CHAT = -1001000000002;
 const AD_MID = 265999;
 
 /** 学熟到能回复式代发的 /spam（nmnmfunbot）。 */
@@ -246,7 +246,7 @@ describe('回复式代发 · 发送与限速', () => {
   });
 
   it('计数是每群独立的（一个群打满不连坐别的群）', async () => {
-    const other = -1002767093213;
+    const other = -1001000000014;
     hash.set(`xxb:delegation:reply:n:${CHAT}`, '3');
     recent.push({ messageId: 888, uid: 1, textContent: '别的群的广告' });
     hash.set(`xxb:trench:antiad:${other}`, '1');

@@ -2,11 +2,11 @@
  * CORE_BLACKBOARD_ENABLED —— 从死旗标变成真闸门。
  *
  * 2026-09-21 之前：env.ts 里声明了、.env 里开着，而全仓库没有一处读它。
- * 黑板被四个模块（agent/cognitive-workspace、agency-intent-adapter、
- * core/promote、core/loop）当存储层**无条件**用着。测试把它设成 false
- * 以为关掉了黑板，其实什么都没验证——假开关比死旗标更坏。
+ * 黑板被 agent/cognitive-workspace、agency-intent-adapter 和 L2 执行层
+ * 当存储层**无条件**用着。测试把它设成 false 以为关掉了黑板，
+ * 其实什么都没验证——假开关比死旗标更坏。
  *
- * 现在它在 store 边界上门控四个入口。锁的是"关掉时语义自洽"：
+ * 现在它在 store 边界上门控全部入口。锁的是"关掉时语义自洽"：
  *   写不进、读不出、状态不迁 —— 三个"空"都是这些函数的既有正常返回，
  *   调用方本来就要处理，不需要额外分支。
  *

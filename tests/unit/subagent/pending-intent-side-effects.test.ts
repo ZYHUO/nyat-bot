@@ -48,7 +48,7 @@ vi.mock('../../../src/meta/timing-adapter.js', () => ({ noteMetaBotReply: async 
 vi.mock('../../../src/subagent/post-task-window.js', () => ({ noteBotSpoke: vi.fn() }));
 vi.mock('../../../src/tracking/self-history.js', () => ({ recordSelfReply: vi.fn(), getRecentBotTextsInChat: () => [] }));
 vi.mock('../../../src/metrics/social-ledger.js', () => ({ recordReplySent: vi.fn() }));
-vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn() }));
+vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn(), observeHistogram: vi.fn() }));
 vi.mock('../../../src/memory/chroma.js', () => ({ searchMemory: async () => [], searchMemoryByUser: async () => [],
   searchOwnerMemory: async () => [], memorizeAcknowledgedDelivery: vi.fn() }));
 vi.mock('../../../src/knowledge/sticker/store.js', () => ({ getReadyStickersByIntent: () => [] }));

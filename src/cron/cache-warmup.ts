@@ -1,18 +1,17 @@
 // ────────────────────────────────────────
-// Prompt-cache warmup — 保持回复模型的静态 system 前缀在 DeepSeek 端"热"着
+// Prompt-cache warmup — 保持 CodeAct 回复模型的静态 system 前缀"热"着
 // ────────────────────────────────────────
 //
-// 诊断:回复 prompt 缓存命中率 ~0.24%。system 前缀其实已稳定(per-user 数据早搬去 user turn,
-// 无 per-user persona 文件),但流量稀疏(~28 条/小时),4k-token 的 system 前缀在 DeepSeek
-// 端的缓存 TTL 内被挤掉 → 下次又 miss。
-// 对策:每 CACHE_WARMUP_INTERVAL_MIN 分钟,拿**与真实回复逐字节相同**的静态 system 前缀
-// (buildSystemPrompt('normal'),无 userId → 默认人设)发一个极小请求,让前缀保持热,
-// 真实回复就能命中那 4k token 的缓存价。默认关(CACHE_WARMUP_ENABLED)。
+// 诊断:真实回复的 system 前缀已按 static tier 稳定,但流量稀疏(~28 条/小时),
+// 4k-token 的前缀在 provider 缓存 TTL 内被挤掉 → 下次又 miss。
+// 对策:每 CACHE_WARMUP_INTERVAL_MIN 分钟,拿**与真实 CodeAct 任务逐字节相同**的
+// static system 前缀(executor 同一组装路径,不含 per-chat 动态段)发一个极小请求,
+// 让前缀保持热。默认关(CACHE_WARMUP_ENABLED)。
 
 import { env } from '../env.js';
 import { logger } from '../shared/logger.js';
 import { callWithFallback } from '../ai/fallback.js';
-import { buildSystemPrompt } from '../pipeline/reply/prompt-builder.js';
+import { buildCodeActStablePrefix } from '../subagent/stable-prefix.js';
 
 export async function runCacheWarmup(): Promise<void> {
   if (!env().CACHE_WARMUP_ENABLED) return;
@@ -22,11 +21,12 @@ export async function runCacheWarmup(): Promise<void> {
     if (await isAsleep()) return;
   } catch { /* non-critical */ }
   try {
-    // 与**主流 normal 档、默认人设**回复同一份 system 前缀(DeepSeek 自动缓存最长公共前缀 = 这段 system)。
-    // 注:pro/max 档、per-user persona、merged-tools 的 system 前缀不同,预热不覆盖那些少数路径。
-    const system = buildSystemPrompt();
+    // 与真实 CodeAct 任务同一份 static 前缀(DeepSeek 自动缓存最长公共前缀 = 这段 system)。
+    // usage 跟随 CODEACT_USAGE,否则预热打到另一条链,前缀缓存不会命中。
+    const system = buildCodeActStablePrefix();
     await callWithFallback({
-      usage: 'reply',
+      usage: env().CODEACT_USAGE || 'reply',
+      systemCachePrefix: system,
       messages: [
         { role: 'system', content: system },
         { role: 'user', content: 'ping(系统预热,忽略,只回 ok)' },

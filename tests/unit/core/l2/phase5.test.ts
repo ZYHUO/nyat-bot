@@ -5,7 +5,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 let db: Database.Database;
 const envStore: Record<string, unknown> = {
   MASTER_UID: 1001,
-  CORE_PERMISSION_GATE_ENABLED: false,
   CORE_BLACKBOARD_ENABLED: true, // store 边界总闸；不开则 intent 写不进，下面全断
 };
 vi.mock('../../../../src/db/sqlite.js', () => ({ getDb: () => db }));
@@ -41,7 +40,6 @@ beforeEach(() => {
   db = new Database(':memory:');
   db.exec(readFileSync('migrations/0084_core_blackboard.sql', 'utf8'));
   db.exec(readFileSync('migrations/0086_core_skill_lifecycle.sql', 'utf8'));
-  envStore['CORE_PERMISSION_GATE_ENABLED'] = false;
 });
 
 describe('/skill command', () => {

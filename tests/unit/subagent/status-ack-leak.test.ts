@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { findInternalStatusAck } from '../../../src/subagent/host-api.js';
 
-// 2026-09-19 05:22 production incident (group -1002943259956): after a normal
+// 2026-09-19 05:22 production incident (group -1001000000012): after a normal
 // reply the bot sent a second bubble reading 「（已回复 #3193）」. The string does
 // not exist anywhere in the source tree — it came from the MODEL confusing its
 // endTask bookkeeping format ("已回复 @谁 #id，做了什么" — 1104 such digests in

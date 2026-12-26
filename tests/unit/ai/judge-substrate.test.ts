@@ -111,7 +111,7 @@ describe('judge — privacy rule', () => {
     const spy = stubTypesafe({ same: { type: 'noul', noul: 0.9 } });
     vi.stubGlobal('fetch', spy);
     fallbackMock.mockResolvedValue({ content: '{"same":{"value":0.9}}' });
-    const r = await judge({ key: 'k5', state: 's', questions: NOUL, chatId: 6251541967 });
+    const r = await judge({ key: 'k5', state: 's', questions: NOUL, chatId: 1000000001 });
     expect(spy).not.toHaveBeenCalled();
     expect(r.backend).toBe('chat');
   });
@@ -128,7 +128,7 @@ describe('judge — privacy rule', () => {
   it('group traffic does use the external service', async () => {
     const spy = stubTypesafe({ same: { type: 'noul', noul: 0.9 } });
     vi.stubGlobal('fetch', spy);
-    await judge({ key: 'k7', state: 's', questions: NOUL, chatId: -1002943259956 });
+    await judge({ key: 'k7', state: 's', questions: NOUL, chatId: -1001000000012 });
     expect(spy).toHaveBeenCalledTimes(1);
   });
 });

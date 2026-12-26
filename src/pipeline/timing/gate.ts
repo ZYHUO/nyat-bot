@@ -21,6 +21,7 @@ import { slimContextForAI } from '../context/slim.js';
 import { loadCachedPrompt } from '../../shared/config.js';
 import { env } from '../../env.js';
 import { logger } from '../../shared/logger.js';
+import { logTextMeta } from '../../shared/log-text.js';
 import {
   getChatState,
   getGateCooldownRemainingMs,
@@ -29,11 +30,15 @@ import {
 } from './chat-runtime.js';
 import { checkTalkValueThreshold } from './talk-value.js';
 import { isTimingDegraded } from './state-store.js';
-import { hasDeferBudget } from './defer.js';
 import { appendGateHistory, formatGateHistoryBlock, getGateHistory } from './gate-history.js';
 import { isClearlyHumanToHuman } from './precheck.js';
 
 export type GateAction = 'continue' | 'wait' | 'no_action';
+
+/** 调用方短路层用:该条目是否还有 defer 预算(没有 → 放行给 LLM)。 */
+export function hasDeferBudget(deferCount: number | undefined): boolean {
+  return (deferCount ?? 0) < env().TURN_GATE_DEFER_MAX_REPLAYS;
+}
 
 export interface GateDecision {
   action: GateAction;
@@ -505,7 +510,7 @@ export async function runTimingGate(input: GateInput): Promise<GateDecision> {
       if (shouldProtectStrongObligation(input)) {
         const waitSec = clampWaitSec(Math.max(e.TIMING_WAIT_MIN_SEC, 8));
         logger.warn(
-          { chatId: input.chatId, obligationId: input.obligationId, rawSnippet: raw.slice(0, 200) },
+          { chatId: input.chatId, obligationId: input.obligationId, ...logTextMeta(raw, 200) },
           'gate parse failed, fail-closed → protected wait (strong obligation)',
         );
         return {
@@ -518,7 +523,7 @@ export async function runTimingGate(input: GateInput): Promise<GateDecision> {
         };
       }
       logger.warn(
-        { chatId: input.chatId, rawSnippet: raw.slice(0, 200) },
+        { chatId: input.chatId, ...logTextMeta(raw, 200) },
         'gate parse failed, fail-closed no_action',
       );
       return {
@@ -536,7 +541,7 @@ export async function runTimingGate(input: GateInput): Promise<GateDecision> {
       /rejected|considered high risk|敏感|违规|无法(回答|处理|提供)|content.{0,12}(policy|filter)/i.test(raw);
     if (looksLikeRefusal) {
       logger.warn(
-        { chatId: input.chatId, rawSnippet: raw.slice(0, 200) },
+        { chatId: input.chatId, ...logTextMeta(raw, 200) },
         'gate refusal/empty → no_action (fail-open path)',
       );
       return {
@@ -548,7 +553,7 @@ export async function runTimingGate(input: GateInput): Promise<GateDecision> {
       };
     }
     logger.warn(
-      { chatId: input.chatId, rawSnippet: raw.slice(0, 200) },
+      { chatId: input.chatId, ...logTextMeta(raw, 200) },
       'gate parse failed, fail-open continue',
     );
     return {

@@ -70,7 +70,7 @@ describe('goal evidence gate', () => {
 
 describe('createGoal', () => {
   it('creates and rejects duplicates', () => {
-    const id = createGoal({ topic: '主人的 Sub2API 项目进展', origin: 'master', chatId: 6251541967 });
+    const id = createGoal({ topic: '主人的 Sub2API 项目进展', origin: 'master', chatId: 1000000001 });
     expect(id).toBeGreaterThan(0);
     expect(createGoal({ topic: '主人的 Sub2API 项目进展', origin: 'self' })).toBeNull();
   });

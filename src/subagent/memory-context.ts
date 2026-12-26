@@ -18,6 +18,7 @@ import { env } from '../env.js';
 import { logger } from '../shared/logger.js';
 import { resolveOwnerDmReadContext } from '../shared/owner-memory-scope.js';
 import type { OwnerMemoryHit, ScoredMessage } from '../memory/chroma.js';
+import { beijingClock } from '../shared/beijing-time.js';
 
 /** 单条渲染后的最大字符数。 */
 const LINE_CHARS = 100;
@@ -61,10 +62,10 @@ function inlineForPrompt(text: string): string {
     .slice(0, LINE_CHARS);
 }
 
-/** UTC 时间戳 → MM-DD,给模型一点时间感,但不暴露完整日期。 */
+/** unix 秒 → 北京 MM-DD,给模型一点时间感,但不暴露完整日期。 */
 function shortDate(ts: number): string {
-  const d = new Date(ts * 1000);
-  return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const { m, d } = beijingClock(ts * 1000);
+  return `${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 }
 
 export interface MemoryContextInput {

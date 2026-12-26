@@ -2,13 +2,14 @@ import { assertPendingIntentCurrent, confirmPendingIntent } from '../meta/pendin
 import { readBackgroundEvidence, proposeBackgroundPublication, type BackgroundRun } from '../agent/background-publication.js';
 import { BACKGROUND_CAPABILITY_METHODS, QQ_ASSIGNMENT_CAPABILITY_METHODS } from './capability-prompt.js';
 import type { PendingIntentRef } from '../meta/pending-intent.js';
-import { incrCounter } from '../metrics/registry.js';
 import { assertOutboundText, assertPublicSearchQuery } from '../shared/outbound-privacy.js';
+import { incrCounter, observeHistogram } from '../metrics/registry.js';
 import { samePlatformAccount } from '../shared/privacy-scope.js';
 import { resolveOwnerDmReadContext } from '../shared/owner-memory-scope.js';
 import type { ChatDirectoryResult } from './chat-directory.js';
 import { env } from '../env.js';
 import { logger } from '../shared/logger.js';
+import { logTextMeta, logPriorMeta } from '../shared/log-text.js';
 import { sendMessage, sendSticker, reactToMessage, sendChatAction } from '../bot/sender/telegram.js';
 import { searchMemory, searchMemoryByUser, searchOwnerMemory } from '../memory/chroma.js';
 import type { OwnerMemoryHit, ScoredMessage } from '../memory/chroma.js';
@@ -31,6 +32,8 @@ import { isCorrectionCooling, isLocallyCorrectionCooling } from '../pipeline/cor
 import { getMuteState } from '../tracking/user-profile.js';
 import { isPlatformInternalId } from '../platform/identity-store.js';
 import { createQQBubbleBudget, planQQTextBubbles, resolveQQReplyAnchor } from './qq-delivery-policy.js';
+import type { RecentSnapshot } from './recent-snapshot.js';
+import { recordSendGuardRejection, runBoundedLlmGuard } from './send-guard.js';
 
 /**
  * round 89：**同一锚点短时间内重复回复要拦。**
@@ -45,7 +48,7 @@ import { createQQBubbleBudget, planQQTextBubbles, resolveQQReplyAnchor } from '.
  * Redis 里 `xxb:meta:answered:<chat>:13862` 存着 **5 个时间戳**——
  * `markMessageAnswered` 一直在记，但读者只有 Heart decision 的 prompt 注入
  * （"这条你已经回过 N 次"）。那是**提示，不是闸**；而那 5 次发送里只有 1 次
- * 经过心流，其余 4 次走 subagent / CodeAct / self-continue，压根不读账本。
+ * 经过心流，其余走 subagent / CodeAct，压根不读账本。
  *
  * 三轮去重修的是三个形状：同任务内（round 1 repliedAnchors）、
  * 同文本 30s（round 65 前缀去重）、只记不拦（round 52）。
@@ -59,6 +62,7 @@ import { createQQBubbleBudget, planQQTextBubbles, resolveQQReplyAnchor } from '.
  */
 const REPEAT_ANCHOR_WINDOW_SEC = 180;
 const REPEAT_ANCHOR_MAX = 2;
+const BOOKKEEPING_FLUSH_TIMEOUT_MS = 30_000;
 
 // round 171（计划 3c 提前）：**同一任务两次开口之间的最小间隔（秒）。**
 //
@@ -82,8 +86,16 @@ const TASK_BURST_GAP_SEC = 12;
 const taskLastSendKey = (taskId: string): string => `xxb:agent:lastsend:${taskId}`;
 import type { ApplyOutcome, MasterActionOutcome } from '../allowlist/bot-flow.js';
 import { appendCognitiveEvent } from '../agent/cognitive-events.js';
+import {
+  cognitiveReceiptsEnabledFor,
+  recordActionReceipt,
+  recordDeliveryReceipt,
+  recordSilenceReceipt,
+} from '../agent/cognitive-receipts.js';
+import { buildRootCorrelationKey } from '../agent/cognitive-correlation.js';
 import { recordPrediction } from '../agent/predictions.js';
 import { recordSocialDeliveryPrediction } from '../agent/social-predictions.js';
+import { isSocialActRecordingChat, recordLegacySocialActOutcome } from '../agent/social-act.js';
 
 /** Cross-task memory of recent bot lines in this process (beats Redis/NyatDB lag). */
 const recentBotTextsByChat = new Map<number, string[]>();
@@ -114,6 +126,11 @@ function isCrossChatBotEcho(
     }
   }
   return undefined;
+}
+
+/** Test-only: clear the in-process recent-bot-text echo memory between cases. */
+export function _resetHostApiRecentBotTextsForTests(): void {
+  recentBotTextsByChat.clear();
 }
 
 /**
@@ -176,122 +193,8 @@ function persistBotDeliveryEvent(input: {
   }
 }
 
-// 2026-09-04 协议泄漏事故：goal 19 检查任务里模型把
-//   早安主人～…
-//   runtime.endTask("no_update")
-//   endTask("no_update")
-// 整段当纯文本发出（从未进 ```js 代码块）。出站前剥掉这类"把 API 调用当正文"的行：
-// 其余部分是自然语言 → 只剥调用行照发；整段几乎都是调用语法 → 拒发/拒回。
-// 模块级 export：executor 的 failsafe_plain_reply 路径也复用（那里不经过 host sendText）。
-const API_CALL_LINE =
-  /^(?:await\s+)?(?:runtime|telegram|memory|stickers|web|meta|computer|chats|goals|members|allowlist|admin|art|pixiv|linuxsb|self|console)\.\w+\s*\([\s\S]*?\)\s*;?$|^(?:await\s+)?endTask\s*\([\s\S]*?\)\s*;?$/;
-export function stripApiCallLines(text: string): { clean: string; stripped: number } {
-  if (!text.includes('(')) return { clean: text, stripped: 0 };
-  const lines = text.split('\n');
-  const kept: string[] = [];
-  let stripped = 0;
-  for (const line of lines) {
-    const t = line.trim();
-    if (t && API_CALL_LINE.test(t)) {
-      stripped += 1;
-      continue;
-    }
-    kept.push(line);
-  }
-  return { clean: kept.join('\n').replace(/\n{3,}/g, '\n\n').trim(), stripped };
-}
-
-// Tool-result placeholders: what host tools return when a call cannot be served
-// (bad argument, disabled feature, empty result). They are scaffolding for the
-// MODEL to read, never text to send — observed 2026-09-18: the bot passed
-// "(invalid chatId)" straight into the master's DM after calling
-// chats.recentMessages with a bad id and echoing the result.
-//
-// Kept as one list rather than a loose regex so a new placeholder is a
-// deliberate addition, and the guard stays exact instead of over-matching
-// legitimate messages that merely contain parentheses.
-const TOOL_PLACEHOLDERS: readonly string[] = [
-  '(invalid chatId)',
-  '(invalid uid)',
-  '(context unavailable)',
-  '(memory unavailable)',
-  '(digest persist disabled)',
-  '(empty query)',
-  '(empty topic)',
-  '(empty)',
-  '(no hits)',
-  '(pixiv disabled)',
-  '(web search disabled)',
-  '(linux.sb disabled)',
-  '(那个群最近没有记录)',
-  '(没有找到相关记录)',
-  '(检索失败)',
-  '(读取失败)',
-  '(谈资库读取失败)',
-];
-
-/**
- * 工具**调用**语法的泄漏形态。
- *
- * 2026-09-20 生产事故：bot 把
- *   <web.search><args><query>…</query></args></web.search>
- * 原样发进了群。上面的 TOOL_PLACEHOLDERS 全是**结果**占位符（(invalid chatId) 等），
- * 兜底正则也只认 `(invalid …)` / `(… unavailable)`——调用语法整类漏掉。
- *
- * 而且它当时在日志里不可见：sendText 的 preview 只截 60 字符，调用标签在后面
- * 就被截掉了。所以守卫没触发 + 日志没痕迹 = 一个完全静默的泄漏类。
- *
- * 匹配要保守：要求「开标签 + 同名闭标签」且标签名形状像工具名（小写/点/数字），
- * 或者出现 `<args>`。避免把正常聊天里的 HTML 引用误杀。
- */
-// 标签名必须含点：本系统所有工具名都是 `xxx.yyy`（web.search / chats.find /
-// admin.mute / meta.request，见 logs 的 "host <tool>" 行）。要求点号后，
-// `<b>粗体</b>` 这类合法 HTML 不会再被误杀。
-const TOOL_CALL_TAG = /<([a-z][a-z0-9_]*\.[a-z0-9_.]+)\b[^>]*>[\s\S]*?<\/\1>/;
-
-/** First tool-result placeholder found in `text`, or null. */
-export function findToolPlaceholder(text: string): string | null {
-  for (const ph of TOOL_PLACEHOLDERS) {
-    if (text.includes(ph)) return ph;
-  }
-  // 工具**调用**语法（上面那类事故）。返回一个稳定标签便于日志定位。
-  const call = TOOL_CALL_TAG.exec(text);
-  // 必须返回**真实匹配串**：调用方用 `clean.split(leak).join('')` 按字面剥离，
-  // 返回合成标签会让嵌入句子里的调用原样留在文本里（等于没修）。
-  if (call) return call[0];
-  if (text.includes('<args>')) return '<args>';
-  if (text.includes('</args>')) return '</args>';
-  // A bare parenthesised `invalid …` / `… unavailable` is the same class even if
-  // a new tool invents one we have not listed yet.
-  const generic = text.match(/\((?:invalid [^()]{1,40}|[^()]{1,40} unavailable|no [a-z ]{1,30} found)\)/i);
-  return generic ? generic[0] : null;
-}
-
-// ────────────────────────────────────────
-// 内部记账格式泄漏 — "（已回复 #3193）"
-// ────────────────────────────────────────
-//
-// 2026-09-19 05:22 生产事故：Group 里 bot 先正常回了「2698 换块屏…」，
-// 紧接着又发了一条 `（已回复 #3193）`。这不是工具占位符——全仓源码里根本没有
-// 这个字符串。真正的来源是模型自己：`runtime.endTask(summary)` 的记录格式
-// 在 session_digests 里有 1104 条，全部长成「已回复 @谁 #id，做了什么」。
-// 模型把这条**写给自己看的记账摘要**当成了用户消息发了出去。
-//
-// 所以这属于第三类泄漏：不是工具脚手架，是"内部状态记账"滑进了用户通道。
-// 只拦"整条就是一个状态记账"的极窄形态——带 `#id` 的状态词 + 无其它内容，
-// 这样「已读不回是吧」这类正常吐槽不会误伤。
-const STATUS_ACK_HEADS = '(已回复|已答复|已读|已发送|已收到|已转达|已送到|已处理|已看)';
-/** 整条消息 ∈ {（已回复 #3193）/ 已回复 3193 / (已回复 #3193) } */
-const STATUS_ACK_RE = new RegExp(
-  `^[（(]?\\s*${STATUS_ACK_HEADS}\\s*#?\\s*\\d{1,12}\\s*[)）,，]?\\s*$`,
-);
-
-/** 整条是否只是一个"我已处理 #id"式内部记账；是则返回匹配串，否则 null。 */
-export function findInternalStatusAck(text: string): string | null {
-  const t = text.trim();
-  if (!t || t.length > 40) return null;
-  return STATUS_ACK_RE.test(t) ? t : null;
-}
+import { stripApiCallLines, findToolPlaceholder, findInternalStatusAck } from './send-text-guards.js';
+export { stripApiCallLines, findToolPlaceholder, findInternalStatusAck } from './send-text-guards.js';
 
 import { createExecutionAudit, attachExecutionAudit, type AuditSnapshot } from '../agent/execution-audit.js';
 import { markTaskVisible } from '../agent/task-progress.js';
@@ -321,6 +224,32 @@ export interface HostApi {
      * 每任务限 2 次；目标必须是 bot 在的群。PROMISE_LOOP_ENABLED 门控。
      */
     sendToChat: (targetChatId: number, text: string, filePath?: string) => Promise<{ messageId: number }>;
+    /** 仅主人私聊：查看已配置广播频道的实时状态、权限、配额与最近发帖。 */
+    channelStatus: () => Promise<{
+      configured: boolean;
+      enabled: boolean;
+      verified: boolean;
+      channelId: number | null;
+      title: string | null;
+      link: string | null;
+      memberStatus: string | null;
+      canPost: boolean;
+      postsToday: number;
+      autonomousDailyMax: number;
+      autonomousMinIntervalSec: number;
+      lastPostAt: string | null;
+      autonomousGate: { allowed: boolean; reason?: string; retryAfterSec?: number };
+      recentPosts: Array<{ messageId: number; at: string; text: string }>;
+    }>;
+    /** 仅主人私聊：向主人配置并核验的广播频道发一条独立成帖广播（每任务限 1 条）。 */
+    postChannel: (text: string) => Promise<{
+      ok: true;
+      channelId: number;
+      title: string | null;
+      link: string | null;
+      messageId: number;
+      postsToday: number;
+    }>;
     react: (messageId: number, emoji: string) => Promise<boolean>;
     /**
      * 发起群投票（匿名单选，Telegram 原生 poll）。仅群聊；每任务限 1 次、
@@ -672,6 +601,13 @@ export function createHostApi(
     messageThreadId?: number;
     /** Durable cognitive event that caused this task/runtime activity. */
     cognitiveAnchorEventId?: string;
+    /** Earliest attention ingest timestamp for this chat (ms), for ingress→ACK latency. */
+    ingressAt?: number;
+    /**
+     * S04：与 prompt 组装共享的 request-scoped recent 快照。传了就不重复读
+     * Redis/NyatDB，守卫看到的就是模型当时看到的那份上下文。
+     */
+    recentSnapshot?: RecentSnapshot;
   },
 ): HostApi {
   const sandboxRoot = (() => {
@@ -691,6 +627,7 @@ export function createHostApi(
   const banned = env().CODEACT_BANNED_WORDS;
   let ended = false;
   let textSent = 0;
+  let sendActionSeq = 0;
   let finalSent = false;
   let deliveryUnknown = false;
   let waitRecoveryClosed = false;
@@ -713,6 +650,7 @@ export function createHostApi(
   // 承诺闭环：本任务发出过的文字（backstop 扫承诺措辞用）、跨群送达次数、是否已立 goal。
   const sentTexts: string[] = [];
   let crossSends = 0;
+  let channelPosts = 0;
   let goalAdded = false;
   const maxTextSends = opts.maxTextSends ?? 2;
   const qqTextBudget = isPlatformInternalId(chatId) ? createQQBubbleBudget(maxTextSends) : undefined;
@@ -807,6 +745,7 @@ export function createHostApi(
    * burst 分人要回复不同 id 的合法场景不受影响：那些 id 本来就是不同的。
    */
   const repliedAnchors = new Set<number>();
+  const pendingAnchors = new Set<number>();
   /** Nyat Trench L1：本任务被壳拦下的原因（空 = 没被拦）。供 endTask 时回灌给模型。 */
   const blockedByGate: string[] = [];
 
@@ -977,12 +916,139 @@ export function createHostApi(
     };
   };
 
+  // S07：默认 OFF。开启后只对灰度 chat 生效，旧路径逐字不变。
+  const sendGuardLayered = (() => {
+    try {
+      const e = env();
+      if (e.SEND_GUARD_LAYERED_ENABLED !== true) return { enabled: false, timeoutMs: 1200, shadow: false };
+      const ids = Array.isArray(e.SEND_GUARD_LAYERED_CHAT_IDS) ? e.SEND_GUARD_LAYERED_CHAT_IDS : [];
+      if (ids.length > 0 && !ids.includes(chatId)) return { enabled: false, timeoutMs: 1200, shadow: false };
+      const raw = Number(e.SEND_GUARD_LLM_TIMEOUT_MS ?? 1200);
+      return {
+        enabled: true,
+        timeoutMs: Number.isFinite(raw) && raw > 0 ? raw : 1200,
+        shadow: e.SEND_GUARD_LLM_SHADOW === true,
+      };
+    } catch {
+      return { enabled: false, timeoutMs: 1200, shadow: false };
+    }
+  })();
+
   const api: HostApi = {
     telegram: {
       sendText(text: string, replyToMessageId?: number, kind: DeliveryKind = 'conversation') {
-        assertOpen();
+        const actionId = `send_text:${opts.taskId ?? chatId}:${++sendActionSeq}`;
+        let plannedParts = 1;
+        let ackedParts = 0;
+        const ackedIds: number[] = [];
+        const receiptRootKey = (anchorMessageId: number | undefined): string | null => buildRootCorrelationKey({
+          ...(opts.cognitiveAnchorEventId ? { anchorEventId: opts.cognitiveAnchorEventId } : {}),
+          chatId,
+          ...(anchorMessageId !== undefined ? { messageId: anchorMessageId } : {}),
+          ...(opts.taskId ? { taskId: opts.taskId } : {}),
+        });
+        const emitSocialActOutcome = (
+          status: 'sent' | 'blocked' | 'failed' | 'interrupted',
+          reason?: string,
+        ): void => {
+          try {
+            const current = env();
+            const recording = isSocialActRecordingChat(chatId, {
+              dualCoreEnabled: current.SOCIAL_DUAL_CORE_ENABLED === true,
+              dualCoreChatIds: current.SOCIAL_DUAL_CORE_CHAT_IDS,
+              shadowEnabled: current.SOCIAL_ACT_SHADOW_ENABLED === true,
+              shadowChatIds: current.SOCIAL_ACT_SHADOW_CHAT_IDS,
+            });
+            if (!recording) return;
+            const anchorMessageId = replyToMessageId !== undefined && replyToMessageId > 0
+              ? replyToMessageId
+              : opts.defaultReplyTo !== undefined && opts.defaultReplyTo > 0
+                ? opts.defaultReplyTo
+                : undefined;
+            if (anchorMessageId === undefined) return;
+            recordLegacySocialActOutcome({
+              chatId,
+              messageId: anchorMessageId,
+              status,
+              ...(reason ? { reason } : {}),
+              completedAt: Math.floor(Date.now() / 1000),
+              plannedBubbleCount: plannedParts,
+              deliveredBubbleCount: ackedParts,
+              targetMessageIds: [anchorMessageId],
+              deliveredMessageIds: ackedIds,
+            });
+          } catch (err) {
+            logger.debug({ err, chatId }, 'host sendText SocialAct outcome failed (non-critical)');
+          }
+        };
+        const emitFailureReceipts = (reason: string, decisionKnown: boolean, unknownDelivery: boolean): void => {
+          if (unknownDelivery || ackedParts > 0) {
+            emitSocialActOutcome('interrupted', unknownDelivery ? 'unknown_delivery' : 'partial_delivery');
+          } else if (decisionKnown) {
+            emitSocialActOutcome('blocked', reason);
+          } else {
+            emitSocialActOutcome('failed', reason);
+          }
+          if (!cognitiveReceiptsEnabledFor(chatId)) return;
+          const anchorMessageId = replyToMessageId !== undefined && replyToMessageId > 0
+            ? replyToMessageId
+            : opts.defaultReplyTo !== undefined && opts.defaultReplyTo > 0
+              ? opts.defaultReplyTo
+              : undefined;
+          const stage = unknownDelivery || ackedParts > 0
+            ? 'unknown'
+            : decisionKnown ? 'blocked' : 'failed';
+          try {
+            const rootKey = receiptRootKey(anchorMessageId);
+            if (unknownDelivery || ackedParts > 0) {
+              recordDeliveryReceipt({
+                ...(rootKey ? { rootKey } : {}),
+                chatId,
+                actionId,
+                status: ackedParts === 0 ? 'unknown' : ackedParts >= plannedParts ? 'delivered' : 'partial',
+                plannedParts,
+                deliveredParts: ackedParts,
+                messageIds: ackedIds,
+                surface: chatId > 0 ? 'dm' : 'group',
+                ...(opts.taskId ? { taskId: opts.taskId } : {}),
+                ...(anchorMessageId !== undefined ? { messageId: anchorMessageId } : {}),
+              });
+            } else {
+              recordSilenceReceipt({
+                ...(rootKey ? { rootKey } : {}),
+                chatId,
+                stage: 'send_guard',
+                reason,
+                ...(anchorMessageId !== undefined ? { messageId: anchorMessageId } : {}),
+                ...(opts.taskId ? { taskId: opts.taskId } : {}),
+              });
+            }
+            recordActionReceipt({
+              ...(rootKey ? { rootKey } : {}),
+              scope: { visibility: 'chat', chatId },
+              actionId,
+              kind: 'reply',
+              stage,
+              reason,
+              ...(opts.taskId ? { taskId: opts.taskId } : {}),
+              ...(anchorMessageId !== undefined ? { messageId: anchorMessageId } : {}),
+            });
+          } catch (err) {
+            logger.debug({ err, chatId }, 'host sendText failure receipt failed (non-critical)');
+          }
+        };
+        try {
+          assertOpen();
+        } catch (error) {
+          recordSendGuardRejection(error, { chatId, elapsedMs: 0 });
+          const reason = error instanceof Error && error.message.trim() ? error.message.trim().slice(0, 240) : 'host_not_open';
+          emitFailureReceipts(reason, true, false);
+          throw error;
+        }
         return trackInflight(
           (async () => {
+            const guardStartedAt = Date.now();
+            try {
             if (textSent >= maxTextSends) {
               throw new Error(`sendText_limit:${maxTextSends}`);
             }
@@ -1036,7 +1102,7 @@ export function createHostApi(
                   // 通常出现在模型输出的后半段。2026-09-20 那次事故里「守卫没这条模式
                   // + preview 截断」两者叠加，成一个完全静默的泄漏类。
                   logger.warn(
-                    { chatId, leak, textLen: clean.length, textTail: clean.slice(-400) },
+                    { chatId, leak, ...logTextMeta(clean, 60) },
                     'host sendText rejected: payload was a tool-result placeholder',
                   );
                   throw new Error('sendText_tool_leak: the text is a tool result placeholder, not something to say; call the tool with a valid argument, or say something in your own words');
@@ -1069,7 +1135,7 @@ export function createHostApi(
             const topicHit = findTopicRepeat(recentBotTextsByChat.get(chatId) ?? [], clean);
             if (topicHit) {
               logger.info(
-                { chatId, preview: clean.slice(0, 60), bigram: topicHit.bigram, hits: topicHit.hits, window: topicHit.window },
+                { chatId, ...logTextMeta(clean, 60), bigram: topicHit.bigram, hits: topicHit.hits, window: topicHit.window },
                 'host sendText rejected topic-word repeat',
               );
               incrCounter('send_topic_word_repeat_total', { chat: chatId });
@@ -1081,7 +1147,7 @@ export function createHostApi(
             const localHit = isRecentBotEcho(chatId, clean);
             if (localHit) {
               logger.info(
-                { chatId, preview: clean.slice(0, 60), prior: localHit.slice(0, 60) },
+                { chatId, ...logTextMeta(clean, 60), ...logPriorMeta(localHit, 60) },
                 'host sendText rejected self-echo (local)',
               );
               throw new Error('echo_self_text');
@@ -1092,8 +1158,8 @@ export function createHostApi(
                 {
                   chatId,
                   otherChatId: crossHit.otherChatId,
-                  preview: clean.slice(0, 60),
-                  prior: crossHit.prior.slice(0, 60),
+                  ...logTextMeta(clean, 60),
+                  ...logPriorMeta(crossHit.prior, 60),
                 },
                 'host sendText rejected self-echo (cross-chat)',
               );
@@ -1105,16 +1171,18 @@ export function createHostApi(
             let recentBotTexts: string[] = [];
             let recentBotAtSec: number | null = null;
             try {
-              const { getRecent } = await import('../pipeline/context/manager.js');
               // Wide window: dual-write holes + busy groups push prior bot lines out of 16.
-              const recent = await getRecent(chatId, 80, opts.messageThreadId);
+              // 有快照时复用 prompt 那一份（S04），否则照旧现读。
+              const recent = opts.recentSnapshot
+                ? await opts.recentSnapshot.getRecent(chatId, 80, opts.messageThreadId)
+                : await (await import('../pipeline/context/manager.js')).getRecent(chatId, 80, opts.messageThreadId);
               const userLines = recent
                 .filter((m) => m.role !== 'assistant')
                 .slice(-4)
                 .map((m) => String(m.textContent ?? '').trim())
                 .filter(Boolean);
               if (userLines.some((u) => isEchoOf(clean, u))) {
-                logger.info({ chatId, preview: clean.slice(0, 60) }, 'host sendText rejected echo');
+                logger.info({ chatId, ...logTextMeta(clean, 60) }, 'host sendText rejected echo');
                 throw new Error('echo_user_text');
               }
               const botLines = recent
@@ -1137,7 +1205,7 @@ export function createHostApi(
               const hitSelf = botLines.find((b) => isEchoOf(clean, b));
               if (hitSelf) {
                 logger.info(
-                  { chatId, preview: clean.slice(0, 60), prior: hitSelf.slice(0, 60) },
+                  { chatId, ...logTextMeta(clean, 60), ...logPriorMeta(hitSelf, 60) },
                   'host sendText rejected self-echo',
                 );
                 throw new Error('echo_self_text');
@@ -1149,9 +1217,9 @@ export function createHostApi(
                   logger.info(
                     {
                       chatId,
-                      preview: clean.slice(0, 60),
+                      ...logTextMeta(clean, 60),
                       ratio: dup.ratio,
-                      prior: dup.collidedWith?.slice(0, 60),
+                      ...logPriorMeta(dup.collidedWith, 60),
                     },
                     'host sendText rejected near-dup self',
                   );
@@ -1172,7 +1240,7 @@ export function createHostApi(
 
             // 同一任务里连发两条几乎一样的（「催什么催」+「催什么催嘛喵」）——拒第二条
             if (lastSentNorm && isEchoOf(clean, lastSentNorm)) {
-              logger.info({ chatId, preview: clean.slice(0, 60) }, 'host sendText rejected near-dup');
+              logger.info({ chatId, ...logTextMeta(clean, 60) }, 'host sendText rejected near-dup');
               throw new Error('near_dup_reply');
             }
 
@@ -1191,13 +1259,46 @@ export function createHostApi(
                 const { checkSemanticRepeat, semanticRepeatError } = await import('./semantic-dup.js');
                 const priors = textSent > 0 ? sentTexts : recentBotTexts.slice(-1);
                 if (priors.length > 0) {
-                  const dup = await checkSemanticRepeat(priors, clean, { chatId });
-                  if (dup.isRepeat) {
-                    logger.info(
-                      { chatId, preview: clean.slice(0, 60), probability: dup.probability, prior: dup.collidedWith?.slice(0, 60), crossTask: textSent === 0 },
-                      'host sendText rejected semantic repeat',
-                    );
-                    throw new Error(semanticRepeatError(dup));
+                  if (sendGuardLayered.enabled) {
+                    const outcome = await runBoundedLlmGuard({
+                      guard: 'semantic_dup',
+                      reason: 'near_dup',
+                      mode: sendGuardLayered.shadow ? 'shadow' : 'enforce',
+                      timeoutMs: sendGuardLayered.timeoutMs,
+                      run: () => checkSemanticRepeat(priors, clean, { chatId, timeoutMs: sendGuardLayered.timeoutMs }),
+                      decide: (dup) => dup.isRepeat
+                        ? { blocked: true, reason: 'near_dup', message: semanticRepeatError(dup), detail: dup }
+                        : { blocked: false, reason: 'near_dup', detail: dup },
+                    });
+                    incrCounter('send_guard_llm_total', { guard: 'semantic_dup', outcome: outcome.status });
+                    if (outcome.status === 'blocked') {
+                      const dup = outcome.detail;
+                      logger.info(
+                        { chatId, ...logTextMeta(clean, 60), probability: dup?.probability ?? null, ...logPriorMeta(dup?.collidedWith, 60), crossTask: textSent === 0 },
+                        'host sendText rejected semantic repeat',
+                      );
+                      throw new Error(outcome.message ?? semanticRepeatError({ isRepeat: true, probability: null }));
+                    }
+                    if (outcome.status === 'shadow_blocked') {
+                      logger.info(
+                        { chatId, ...logTextMeta(clean, 60), probability: outcome.detail?.probability ?? null, crossTask: textSent === 0 },
+                        'host sendText shadow-blocked semantic repeat (not enforced)',
+                      );
+                    } else if (outcome.status === 'timeout' || outcome.status === 'error') {
+                      logger.debug(
+                        { chatId, guard: 'semantic_dup', status: outcome.status, elapsedMs: outcome.elapsedMs },
+                        'semantic-dup guard degraded — fail-open',
+                      );
+                    }
+                  } else {
+                    const dup = await checkSemanticRepeat(priors, clean, { chatId });
+                    if (dup.isRepeat) {
+                      logger.info(
+                        { chatId, ...logTextMeta(clean, 60), probability: dup.probability, ...logPriorMeta(dup.collidedWith, 60), crossTask: textSent === 0 },
+                        'host sendText rejected semantic repeat',
+                      );
+                      throw new Error(semanticRepeatError(dup));
+                    }
                   }
                 }
               } catch (err) {
@@ -1214,18 +1315,51 @@ export function createHostApi(
             if (env().GROUNDING_CHECK_ENABLED && recentChatMixed.length > 0) {
               try {
                 const { checkUngroundedClaim, ungroundedClaimError } = await import('./grounding-check.js');
-                const g = await checkUngroundedClaim(
-                  clean,
-                  recentChatMixed,
-                  recentUserLines[recentUserLines.length - 1] ?? '',
-                  { chatId },
-                );
-                if (g.ungrounded) {
-                  logger.warn(
-                    { chatId, preview: clean.slice(0, 60), topicPresent: g.topicPresent, userAsked: g.userAsked },
-                    'host sendText rejected ungrounded claim',
+                const direction = recentUserLines[recentUserLines.length - 1] ?? '';
+                if (sendGuardLayered.enabled) {
+                  const outcome = await runBoundedLlmGuard({
+                    guard: 'grounding',
+                    reason: 'model_choice',
+                    mode: sendGuardLayered.shadow ? 'shadow' : 'enforce',
+                    timeoutMs: sendGuardLayered.timeoutMs,
+                    run: () => checkUngroundedClaim(clean, recentChatMixed, direction, { chatId, timeoutMs: sendGuardLayered.timeoutMs }),
+                    decide: (g) => g.ungrounded
+                      ? { blocked: true, reason: 'model_choice', message: ungroundedClaimError(), detail: g }
+                      : { blocked: false, reason: 'model_choice', detail: g },
+                  });
+                  incrCounter('send_guard_llm_total', { guard: 'grounding', outcome: outcome.status });
+                  if (outcome.status === 'blocked') {
+                    logger.warn(
+                      { chatId, ...logTextMeta(clean, 60), topicPresent: outcome.detail?.topicPresent ?? null, userAsked: outcome.detail?.userAsked ?? null },
+                      'host sendText rejected ungrounded claim',
+                    );
+                    throw new Error(outcome.message ?? ungroundedClaimError());
+                  }
+                  if (outcome.status === 'shadow_blocked') {
+                    logger.warn(
+                      { chatId, ...logTextMeta(clean, 60), topicPresent: outcome.detail?.topicPresent ?? null, userAsked: outcome.detail?.userAsked ?? null },
+                      'host sendText shadow-blocked ungrounded claim (not enforced)',
+                    );
+                  } else if (outcome.status === 'timeout' || outcome.status === 'error') {
+                    logger.debug(
+                      { chatId, guard: 'grounding', status: outcome.status, elapsedMs: outcome.elapsedMs },
+                      'grounding guard degraded — fail-open',
+                    );
+                  }
+                } else {
+                  const g = await checkUngroundedClaim(
+                    clean,
+                    recentChatMixed,
+                    direction,
+                    { chatId },
                   );
-                  throw new Error(ungroundedClaimError());
+                  if (g.ungrounded) {
+                    logger.warn(
+                      { chatId, ...logTextMeta(clean, 60), topicPresent: g.topicPresent, userAsked: g.userAsked },
+                      'host sendText rejected ungrounded claim',
+                    );
+                    throw new Error(ungroundedClaimError());
+                  }
                 }
               } catch (err) {
                 const msg = err instanceof Error ? err.message : String(err);
@@ -1262,12 +1396,14 @@ export function createHostApi(
               logger.debug({ chatId, parts: parts.length, chars: clean.length }, 'host sendText preserving segmented text for sender sharding');
             }
 
+            plannedParts = parts.length;
             const qqReplyTo = qqTextBudget
               ? resolveQQReplyAnchor(replyToMessageId, [opts.defaultReplyTo, ...(opts.quoteIds ?? [])].filter((id): id is number => id !== undefined))
               : undefined;
             // Reserve all planned bubbles before any transport call. Concurrent
             // guest calls cannot each spend the same remaining task allowance.
             const qqReservation = qqTextBudget?.reserve(parts.length);
+            let firstReplyTo: number | undefined;
             let assignmentReservation: { id: string } | undefined;
             try {
             if (opts.qqAssignmentId) {
@@ -1277,15 +1413,16 @@ export function createHostApi(
 
             // Past gate: finish even if task closes (model often skips await before endTask).
             let lastMessageId = 0;
-            let firstReplyTo: number | undefined;
             // round 71：同一次 sendText 的分片共享一次过闸结果。
             // 见下面 trench gate 那段的长注释。
             let gatePassed = false;
             let telegramSendCounted = false;
+            let firstAckObserved = false;
             // round 173：burst 闸一次调用只判一次（分片豁免），和 gatePassed 同款。
             // 没这个标志时，第 2 片会读到第 1 片 1 秒前写的键 → 自己吞掉自己
             // 的后半句（k3 round 173 实测复现，行为测试 ⑦ 钉住）。
             let burstChecked = false;
+            observeHistogram('send_guard_ms', { surface: chatId > 0 ? 'dm' : 'group', outcome: 'ok' }, Math.max(0, Date.now() - guardStartedAt));
             for (let i = 0; i < parts.length; i++) {
               const part = parts[i]!;
               if (i > 0) {
@@ -1311,7 +1448,7 @@ export function createHostApi(
               const alreadyAnchored = wanted !== undefined && repliedAnchors.has(wanted);
               if (i === 0 && alreadyAnchored) {
                 logger.info(
-                  { chatId, anchor: wanted, preview: part.slice(0, 60) },
+                  { chatId, anchor: wanted, ...logTextMeta(part, 60) },
                   'host sendText: dropped duplicate reply anchor (already replied to this message in this task)',
                 );
               }
@@ -1340,7 +1477,12 @@ export function createHostApi(
               const replyTo = i === 0 && !alreadyAnchored
                 ? (qqTextBudget ? qqReplyTo : (resolveReplyTo(replyToMessageId) ?? parseMsgId(opts.defaultReplyTo)))
                 : undefined;
-              if (i === 0 && replyTo) repliedAnchors.add(replyTo);
+              // An in-flight veto or send is not an ACK. Don't let a parallel
+              // call drop the anchor and bypass its repeat check.
+              if (i === 0 && replyTo) {
+                if (pendingAnchors.has(replyTo)) throw new Error('reply_anchor_pending');
+                pendingAnchors.add(replyTo);
+              }
               if (i === 0) firstReplyTo = replyTo;
               if (i === 0 && chatId < 0 && !replyTo && !opts.defaultReplyTo) {
                 logger.warn({ chatId }, 'host sendText: group send without reply_to anchor');
@@ -1371,12 +1513,12 @@ export function createHostApi(
                     // legacy / failsafe / 回执直答的发送两边都不记。加了这一行，
                     // 从日志就能按 taskId 聚合，不需要另找一条路。
                     taskId: opts.taskId ?? null,
-                    preview: part.slice(0, 80),
+                    ...logTextMeta(part, 80),
                     // round 206: 全文。round 204/205 量过：只给带 taskId 的发送加，
                     // 每条约 360 字节、全日志 189 条 = 0.06 MB（现有 app.log 的 0.07%）。
                     // 没有它，"前言不搭后语"只能拿 40 字 preview 做单边判断
                     // （能证伪"完全无关"，不能证明"连贯"）。
-                    ...(env().SEND_LOG_FULL_TEXT ? { text: part } : {}),
+                    ...(env().SEND_LOG_FULL_TEXT ? { diagFullText: part } : {}),
                   },
                   'host sendText',
                 );
@@ -1385,7 +1527,7 @@ export function createHostApi(
                 logger.info(
                   { chatId, part: i + 1, of: parts.length, replyTo: null,
                     taskId: opts.taskId ?? null,   // round 170：同上
-                    preview: part.slice(0, 60) },
+                    ...logTextMeta(part, 60) },
                   'host sendText continuation',
                 );
                 countTool('telegram.sendText');
@@ -1481,7 +1623,7 @@ export function createHostApi(
                 if (!allowed || cooldownLeft > 0 || addrLeft > 0) {
                   const why = !allowed ? 'budget_spent' : (cooldownLeft > 0 ? 'just_spoke' : 'just_answered');
                   logger.warn(
-                    { chatId, why, part: i + 1, of: parts.length, preview: part.slice(0, 50) },
+                    { chatId, why, part: i + 1, of: parts.length, ...logTextMeta(part, 50) },
                     'host sendText: BLOCKED by trench gate (active speech)',
                   );
                   blockedByGate.push(why);
@@ -1515,7 +1657,7 @@ export function createHostApi(
                 const recent = stamped.filter((t) => nowSec - t <= REPEAT_ANCHOR_WINDOW_SEC).length;
                 if (recent >= REPEAT_ANCHOR_MAX) {
                   logger.warn(
-                    { chatId, anchor: firstReplyTo, recent, windowSec: REPEAT_ANCHOR_WINDOW_SEC, preview: (parts[0] ?? '').slice(0, 50) },
+                    { chatId, anchor: firstReplyTo, recent, windowSec: REPEAT_ANCHOR_WINDOW_SEC, ...logTextMeta(parts[0] ?? '', 50) },
                     'sendText: 同一锚点短时间内已回过 — 拦下（别刷同一条）',
                   );
                   incrCounter('send_repeat_anchor_total', { chat: chatId });
@@ -1553,6 +1695,7 @@ export function createHostApi(
                 sendError = error;
               }
               const acknowledged = receipt?.parts ?? (returnedId > 0 ? [{ messageId: returnedId, text: part, partIndex: 0 }] : []);
+              if (i === 0 && firstReplyTo && acknowledged.length) repliedAnchors.add(firstReplyTo);
               // Bookkeeping follows each real platform ACK, including a prefix
               // acknowledged before a later shard failed. Never store the plan.
               for (const acknowledgedPart of acknowledged) {
@@ -1560,6 +1703,14 @@ export function createHostApi(
               confirmPendingIntent(opts.pendingIntent);
               const part = acknowledgedPart.text;
               if (messageId > 0) {
+                if (!firstAckObserved) {
+                  firstAckObserved = true;
+                  if (opts.ingressAt && Number.isFinite(opts.ingressAt)) {
+                    observeHistogram('telegram_ingress_to_first_ack_ms', {
+                      surface: chatId > 0 ? 'dm' : 'group',
+                    }, Math.max(0, Date.now() - opts.ingressAt));
+                  }
+                }
                 if (qqReservation) {
                   qqReservation.acknowledge();
                   textSent++;
@@ -1640,8 +1791,8 @@ export function createHostApi(
               }
               // 实时学习 + 发送时 ASI 自评：**Meta 主路径也必须跑**。
               //
-              // 2026-09-21 发现这两个只在 legacy 的 `pipeline/stages/deliver.ts:1331/1341`
-              // 被调用，而生产主路径（98% 的发送）走的是这里。日志证据：
+              // 2026-09-21 发现这两个只在 legacy delivery 阶段被调用，
+              // 而生产主路径（98% 的发送）走的是这里。日志证据：
               //   realtime-learn: episode saved     0 次
               //   REALTIME_LEARN_ENABLED=true 却一条 episode 都没存过
               // 后果不是统计难看：Echo 学不到东西、selfState 拿不到"我刚说的话
@@ -1653,13 +1804,14 @@ export function createHostApi(
               // 会在大部份发送上取不到trigger，这一轮就白跑）。
               void (async () => {
                 try {
-                  const [{ getRecent }, { learnFromReply }, { scoreReplyAtSend, ASI_ENABLED, ASI_SAMPLE_RATE }] =
+                  const [{ learnFromReply }, { scoreReplyAtSend, ASI_ENABLED, ASI_SAMPLE_RATE }] =
                     await Promise.all([
-                      import('../pipeline/context/manager.js'),
                       import('../tracking/realtime-learn.js'),
                       import('../tracking/asi-scoring.js'),
                     ]);
-                  const recent = await getRecent(chatId, 80, opts.messageThreadId).catch(() => []);
+                  const recent = opts.recentSnapshot
+                    ? await opts.recentSnapshot.getRecent(chatId, 80, opts.messageThreadId).catch(() => [])
+                    : await (await import('../pipeline/context/manager.js')).getRecent(chatId, 80, opts.messageThreadId).catch(() => []);
                   const anchorId = replyTo ?? opts.defaultReplyTo ?? null;
                   const triggerMsg = (anchorId
                     ? recent.find((m) => m.messageId === anchorId)
@@ -1682,8 +1834,8 @@ export function createHostApi(
               })();
               // NyatOS participation budget: this is where the Meta path — the
               // production main path — actually sends, so this is where the
-              // throttle must be spent. Wiring it only into
-              // pipeline/stages/deliver.ts meant the budget never decreased on
+              // throttle must be spent. Wiring it only into the retired legacy
+              // delivery stage meant the budget never decreased on
               // real traffic (measured 2026-09-18: 96 "speak" shadow verdicts in
               // 23 minutes while Redis held zero budget keys, so every Frame
               // still advertised a full "6/6 remaining").
@@ -1758,6 +1910,8 @@ export function createHostApi(
                 }
               }
               lastMessageId = messageId;
+              ackedParts += 1;
+              ackedIds.push(messageId);
               // round 171：这次调用说完了，记下时间给 burst 闸用。
               // 只在这里写一次（不在分片上），理由见 TASK_BURST_GAP_SEC 的注释。
               if (opts.taskId && i === 0) {
@@ -1774,7 +1928,7 @@ export function createHostApi(
               sentTexts.push(part);
               rememberBotText(chatId, part);
               // G8 A/B 基线:Meta/CodeAct 是生产的主回复路径,它不经过
-              // stages/deliver.ts,所以那边的埋点在这条路上完全记不到(实测
+              // 退役的 legacy delivery 阶段,所以那边的埋点在这条路上完全记不到(实测
               // decision_reply=16 而 reply_sent=0)。这里不带端到端耗时 ——
               // Meta 的任务边界与"收到消息→发出回复"不是同一个跨度,
               // 硬凑一个口径不一致的延迟比没有更糟。
@@ -1793,6 +1947,50 @@ export function createHostApi(
               if (sendError) throw sendError;
               if (acknowledged.length === 0) throw new Error('delivery_receipt_missing');
             }
+
+            // Unified cognitive receipts (AGI capability 1, default OFF).
+            // A delivery receipt is written only after the transport ACK, with
+            // the exact planned/delivered part counts and no message text.
+            if (cognitiveReceiptsEnabledFor(chatId)) {
+              try {
+                const anchorMessageId = replyToMessageId !== undefined && replyToMessageId > 0
+                  ? replyToMessageId
+                  : opts.defaultReplyTo !== undefined && opts.defaultReplyTo > 0
+                    ? opts.defaultReplyTo
+                    : undefined;
+                const rootKey = receiptRootKey(anchorMessageId);
+                const status = ackedParts >= parts.length ? 'delivered' : ackedParts > 0 ? 'partial' : 'unknown';
+                recordDeliveryReceipt({
+                  ...(rootKey ? { rootKey } : {}),
+                  chatId,
+                  actionId,
+                  status,
+                  plannedParts: parts.length,
+                  deliveredParts: ackedParts,
+                  messageIds: ackedIds,
+                  surface: chatId > 0 ? 'dm' : 'group',
+                  ...(opts.taskId ? { taskId: opts.taskId } : {}),
+                  ...(anchorMessageId !== undefined ? { messageId: anchorMessageId } : {}),
+                });
+                recordActionReceipt({
+                  ...(rootKey ? { rootKey } : {}),
+                  scope: { visibility: 'chat', chatId },
+                  actionId,
+                  kind: 'reply',
+                  stage: status === 'delivered' ? 'acked' : status === 'partial' ? 'unknown' : 'failed',
+                  ...(status === 'delivered' ? {} : { reason: status }),
+                  ...(opts.taskId ? { taskId: opts.taskId } : {}),
+                  ...(anchorMessageId !== undefined ? { messageId: anchorMessageId } : {}),
+                });
+              } catch (err) {
+                logger.debug({ err, chatId }, 'host sendText cognitive receipt failed (non-critical)');
+              }
+            }
+
+            // SocialAct outcome (AGI capability 3, default OFF): records one
+            // host-observed terminal outcome keyed to the proposal's anchor.
+            // It runs outside the cognitive-receipts gate and never stores text.
+            emitSocialActOutcome('sent');
 
             lastDeliveryKind = kind;
             if (kind === 'final') finalSent = true;
@@ -1849,7 +2047,19 @@ export function createHostApi(
                 }
               }
               throw error;
-            } finally { qqReservation?.release(); }
+            } finally {
+              if (firstReplyTo) pendingAnchors.delete(firstReplyTo);
+              qqReservation?.release();
+            }
+            } catch (error) {
+              const decision = recordSendGuardRejection(error, { chatId, elapsedMs: Date.now() - guardStartedAt });
+              emitFailureReceipts(
+                decision.known ? decision.reason : 'send_error',
+                decision.known,
+                isUnknownPlatformDelivery(chatId, error),
+              );
+              throw error;
+            }
           })(),
         );
       },
@@ -1937,7 +2147,7 @@ export function createHostApi(
                       }
                       // 内部记账（「已回复 #3193」）不能借 caption 溜出去：丢 caption，文件照发
                       if (findInternalStatusAck(c)) {
-                        logger.warn({ chatId, preview: c.slice(0, 40) }, 'sendFile: dropped internal status-ack caption');
+                        logger.warn({ chatId, ...logTextMeta(c, 40) }, 'sendFile: dropped internal status-ack caption');
                         return undefined;
                       }
                       return c || undefined;
@@ -2050,7 +2260,7 @@ export function createHostApi(
               }
               // 「已回复 #3193」念出来同样是泄漏
               if (findInternalStatusAck(clean)) {
-                logger.warn({ chatId, preview: clean.slice(0, 40) }, 'sendVoice: rejected internal status-ack');
+                logger.warn({ chatId, ...logTextMeta(clean, 40) }, 'sendVoice: rejected internal status-ack');
                 return { skipped: true as const, reason: 'status_ack_leak' };
               }
             }
@@ -2267,7 +2477,7 @@ export function createHostApi(
               logger.debug({ err, chatId: tid }, 'host sendToChat digest failed');
             }
             logger.info(
-              { from: chatId, to: tid, messageId, withFile: !!rawPath, preview: clean.slice(0, 60) },
+              { from: chatId, to: tid, messageId, withFile: !!rawPath, ...logTextMeta(clean, 60) },
               'host sendToChat delivered',
             );
             persistBotDeliveryEvent({
@@ -2278,6 +2488,185 @@ export function createHostApi(
               cognitiveAnchorEventId: opts.cognitiveAnchorEventId,
             });
             return makeSendAck(`cross_sent#${messageId}`, messageId);
+          })(),
+        );
+      },
+      async channelStatus() {
+        assertOpen();
+        const e = env();
+        if (!e.MASTER_UID || chatId !== e.MASTER_UID) throw new Error('channel_master_dm_only');
+        const { resolveSpeakableChannelInfo, readChannelPosture, evaluateChannelGate } = await import('../cron/channel-chat.js');
+        const nowSec = Math.floor(Date.now() / 1000);
+        const [info, posture] = await Promise.all([
+          resolveSpeakableChannelInfo({ bypassCache: true }),
+          readChannelPosture(nowSec),
+        ]);
+        const gate = evaluateChannelGate(posture, nowSec, {
+          dailyMax: e.CHANNEL_CHAT_DAILY_MAX,
+          minIntervalSec: e.CHANNEL_CHAT_MIN_INTERVAL_SEC,
+        });
+        const fmt = (sec: number): string => new Intl.DateTimeFormat('zh-CN', {
+          timeZone: 'Asia/Shanghai',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }).format(new Date(sec * 1000));
+        let recentPosts: Array<{ messageId: number; at: string; text: string }> = [];
+        if (info.channelId) {
+          try {
+            const { getRecent } = await import('../pipeline/context/manager.js');
+            const msgs = await getRecent(info.channelId, 5);
+            recentPosts = msgs
+              .filter((m) => m.role === 'assistant')
+              .map((m) => ({
+                messageId: m.messageId,
+                at: fmt(m.timestamp || nowSec),
+                text: String(m.textContent ?? '').slice(0, 120),
+              }));
+          } catch { /* fail-soft */ }
+        }
+        const result = {
+          configured: info.configured,
+          enabled: info.enabled,
+          verified: info.verified,
+          channelId: info.channelId,
+          title: info.title,
+          link: info.link,
+          memberStatus: info.memberStatus,
+          canPost: info.canPost,
+          postsToday: posture.postsToday,
+          autonomousDailyMax: e.CHANNEL_CHAT_DAILY_MAX,
+          autonomousMinIntervalSec: e.CHANNEL_CHAT_MIN_INTERVAL_SEC,
+          lastPostAt: posture.lastPostAtSec ? fmt(posture.lastPostAtSec) : null,
+          autonomousGate: gate.allowed
+            ? { allowed: true }
+            : { allowed: false, reason: gate.reason, retryAfterSec: gate.retryAfterSec },
+          recentPosts,
+        };
+        noteUnviewed('telegram.channelStatus', result);
+        countTool('telegram.channelStatus');
+        return result;
+      },
+      postChannel(text: string) {
+        assertOpen();
+        return trackInflight(
+          (async () => {
+            const e = env();
+            if (!e.MASTER_UID || chatId !== e.MASTER_UID) throw new Error('channel_master_dm_only');
+            if (e.CHANNEL_CHAT_ENABLED !== true) throw new Error('channel_chat_disabled');
+            if (channelPosts >= 1) throw new Error('channel_post_limit:1');
+            let clean = String(text ?? '').trim();
+            if (!clean) throw new Error('empty text');
+            {
+              const leak = findToolPlaceholder(clean);
+              if (leak) {
+                const withoutPlaceholder = clean.split(leak).join('').trim();
+                if (!withoutPlaceholder) {
+                  throw new Error('sendText_tool_leak: the text is a tool result placeholder, not something to say');
+                }
+                clean = withoutPlaceholder;
+              }
+              const ack = findInternalStatusAck(clean);
+              if (ack) {
+                throw new Error('sendText_status_ack_leak: 内部记账摘要不是频道正文；用自己的话讲。');
+              }
+            }
+            assertNotBanned(clean);
+            const {
+              resolveSpeakableChannelInfo,
+              reserveChannelPost,
+              commitChannelPost,
+              releaseChannelPost,
+              holdChannelAccounting,
+              readChannelPosture,
+            } = await import('../cron/channel-chat.js');
+            const info = await resolveSpeakableChannelInfo({ bypassCache: true });
+            if (!info.verified || !info.channelId) throw new Error('channel_unverified');
+            if (!info.canPost) throw new Error('channel_no_post_permission');
+            const nowSec = Math.floor(Date.now() / 1000);
+            const reserved = await reserveChannelPost(nowSec, {
+              dailyMax: Math.max(e.CHANNEL_CHAT_DAILY_MAX, 10),
+              minIntervalSec: 60,
+            });
+            if (!reserved.allowed) {
+              throw new Error(`channel_gate_blocked:${reserved.reason}:retry_after_${reserved.retryAfterSec}s`);
+            }
+            const body = clean.slice(0, 3500);
+            let messageId = 0;
+            try {
+              messageId = await guardWaitDelivery(() => sendMessage(info.channelId!, body, undefined, undefined, { beforeSend: assertOpen }));
+            } catch (err) {
+              const { deliveryFailureStatus } = await import('../shared/delivery-result.js');
+              if (deliveryFailureStatus(err, true) === 'unknown') {
+                await holdChannelAccounting(nowSec, e.CHANNEL_CHAT_MIN_INTERVAL_SEC, 'ambiguous_delivery', reserved.reservation.token).catch(() => {});
+              } else {
+                await releaseChannelPost(reserved.reservation.token).catch(() => {});
+              }
+              throw err;
+            }
+            if (!messageId) {
+              await holdChannelAccounting(nowSec, e.CHANNEL_CHAT_MIN_INTERVAL_SEC, 'missing_receipt', reserved.reservation.token).catch(() => {});
+              throw new Error('channel_missing_receipt');
+            }
+            try {
+              const committed = await commitChannelPost(reserved.reservation, nowSec);
+              if (!committed) {
+                await holdChannelAccounting(nowSec, e.CHANNEL_CHAT_MIN_INTERVAL_SEC, 'commit_failed', reserved.reservation.token).catch(() => {});
+              }
+            } catch {
+              await holdChannelAccounting(nowSec, e.CHANNEL_CHAT_MIN_INTERVAL_SEC, 'commit_failed', reserved.reservation.token).catch(() => {});
+            }
+            channelPosts++;
+            crossSends++;
+            try {
+              const ctxMod = await import('../pipeline/context/manager.js');
+              if (typeof ctxMod.addAssistant === 'function') {
+                await ctxMod.addAssistant(info.channelId, { textContent: body, messageId });
+              }
+            } catch (err) {
+              logger.debug({ err, chatId: info.channelId }, 'host telegram.postChannel addAssistant failed');
+            }
+            try {
+              const { persistDigest } = await import('../meta/session-digest.js');
+              persistDigest({
+                kind: 'subagent',
+                sourceChatId: info.channelId,
+                taskId: opts.taskId,
+                text: `频道发帖: ${body.slice(0, 80)}`,
+              });
+            } catch (err) {
+              logger.debug({ err, chatId: info.channelId }, 'host telegram.postChannel digest failed');
+            }
+            persistBotDeliveryEvent({
+              chatId: info.channelId,
+              messageId,
+              taskId: opts.taskId,
+              kind: 'channel_post',
+              cognitiveAnchorEventId: opts.cognitiveAnchorEventId,
+            });
+            logger.info(
+              { from: chatId, to: info.channelId, messageId, ...logTextMeta(body, 60) },
+              'host telegram.postChannel delivered',
+            );
+            let postsToday = 0;
+            try {
+              postsToday = (await readChannelPosture(nowSec)).postsToday;
+            } catch { /* fail-soft */ }
+            const ack = {
+              ok: true as const,
+              channelId: info.channelId,
+              title: info.title,
+              link: info.link,
+              messageId,
+              postsToday,
+            };
+            Object.defineProperty(ack, Symbol.toPrimitive, {
+              value: () => `channel_posted#${messageId}${info.link ? ` (${info.link})` : ''}`,
+            });
+            return ack;
           })(),
         );
       },
@@ -2419,7 +2808,7 @@ export function createHostApi(
             const hit = msgs.find((m) => m.messageId === mid);
             preview = (hit?.textContent ?? '').slice(0, 80);
           } catch { /* best-effort */ }
-          logger.info({ chatId, messageId: mid, ok, preview: preview.slice(0, 40) }, 'host admin.pin');
+          logger.info({ chatId, messageId: mid, ok, ...logTextMeta(preview, 40) }, 'host admin.pin');
           return { ok, pinnedPreview: preview || '(内容未取到——用 chats.recentMessages 自己核对)' };
         },
         async unpin(messageId: number) {
@@ -3258,11 +3647,29 @@ export function createHostApi(
       },
       async flushBookkeeping() {
         // Drain until idle — fire-and-forget sends may still be registering.
+        // A stuck bookkeeping promise must not hold the only CodeAct worker forever.
+        const deadline = Date.now() + BOOKKEEPING_FLUSH_TIMEOUT_MS;
         for (let i = 0; i < 8; i++) {
           const ops = [...inflightOps];
           const books = pendingBookkeeping.splice(0, pendingBookkeeping.length);
           if (!ops.length && !books.length) return;
-          await Promise.allSettled([...ops, ...books]);
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) break;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              Promise.allSettled([...ops, ...books]),
+              new Promise<void>(resolve => { timer = setTimeout(resolve, remaining); }),
+            ]);
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        }
+        if (inflightOps.size || pendingBookkeeping.length) {
+          logger.warn({ chatId, taskId: opts.taskId, pendingOps: inflightOps.size, pendingBooks: pendingBookkeeping.length },
+            'Bookkeeping flush timed out; releasing CodeAct worker');
+          inflightOps.clear();
+          pendingBookkeeping.length = 0;
         }
       },
       async setScratch(text: string) {

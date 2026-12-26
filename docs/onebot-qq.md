@@ -4,6 +4,8 @@ NyatBot can connect an already logged-in QQ client through a **forward WebSocket
 OneBot v11 endpoint. Messages enter the same cognition ingress as Telegram,
 including Meta, context, memory and reply timing. The adapter does not log in to QQ
 and does not implement reverse WebSocket, HTTP event ingress or OneBot v12.
+QQ and Telegram both enter the Meta runtime directly; the Legacy pipeline, Turn Actor
+and Heart decision loop are retired.
 
 This follows the connection direction described by the
 [MaiBot OneBot adapter guide](https://docs.maibot.chat/manual/adapters/qq-local-client).
@@ -165,22 +167,17 @@ diagnostic. A restart also discards queued judgments. With
 candidates in the shared inbox after a restart or when capacity returns.
 Interrupted judgments with an uncertain outcome are held for review.
 
-With `META_QQ_MENTION_HEART_ENABLED=true` (default false), QQ group mentions,
-name calls and replies to the bot retain priority but ask Heart which response
-fits: text, reaction, wait or pass. Addressing anywhere in a batch is retained,
-even when its last bubble has no mention. Questions and requests are prioritized
-in the decision prompt; an unavailable model preserves addressed input as a
-wait rather than dropping it. Private messages and explicit command handlers
-keep their existing routes. Telegram is unaffected by these QQ settings.
+QQ group mentions, name calls and replies to the bot retain priority and enter
+Attention directly. Ordinary passive posts first pass `src/meta/passive-gate.ts`;
+the gate only enforces busy/cooldown/engagement/refractory pacing. Meta Session and
+CodeAct decide whether the content deserves a reply.
 
-`META_QQ_HEART_REFRACTORY_MS` optionally changes only QQ groups' passive reply
-cooldown. Its default, `0`, inherits `META_HEART_REFRACTORY_MS` (45 seconds by
-default). A value of `10000` lets Heart reconsider ordinary QQ messages ten
-seconds after a confirmed text reply; it still may wait or pass, and an active
-CodeAct task still blocks another passive reply. Direct mentions and replies
-to the bot retain their priority. Telegram's cooldown is unchanged. QQ reaction
-success, rejection, or uncertain delivery does not start a text reply or take
-the text cooldown lock; failed reactions are not automatically retried.
+`META_QQ_PASSIVE_REFRACTORY_MS` optionally changes only QQ groups' passive reply
+cooldown. Its default, `0`, inherits `META_PASSIVE_REFRACTORY_MS` (45 seconds by
+default). A value of `10000` lets ordinary QQ messages reconsider ten seconds
+after a confirmed text reply; an active CodeAct task still blocks another passive
+reply. Direct mentions and replies to the bot retain their priority. Telegram's
+cooldown is unchanged.
 
 To combine short private-message or direct-mention bursts, set
 `META_DIRECT_COALESCE_MS=800` and `META_DIRECT_COALESCE_MAX_MS=2000`. The bot waits
@@ -286,17 +283,14 @@ not stop Telegram; the disconnected QQ sender explicitly fails.
    Check which assignment tools the running build exposes before interpreting
    an answer in the DM as evidence about the group.
 2. On the ingress owner, inspect the authenticated OneBot monitor for `ready`,
-   heartbeat time and `cadence.groupQuietMs`. Check the raw QQ number against
-   `ONEBOT_ALLOWED_GROUP_IDS` and its mapped conversation ID against
-   `META_SUBAGENT_CHAT_IDS`. An eligible member's ordinary post can reach
-   Heart with `META_QQ_MENTION_HEART_ENABLED=false`. That flag controls
-   how **addressed** posts are judged. Telegram batching uses separate settings.
+   heartbeat time and `cadence.passiveRefractoryMs`. Check the raw QQ number
+   against `ONEBOT_ALLOWED_GROUP_IDS`. Meta has no chat graylist; every eligible
+   chat uses the same runtime.
 3. For a known time window and the mapped group ID, inspect the local log's
-   event names and counts. With QQ batching enabled, `QQ Heart batch flushed`
-   and `addressedCount=0` show an unaddressed batch reached the processor.
-   Look for `Meta path: asleep`, `Meta heart: suppress silence`,
-   `Meta heart: wait` or `Meta heart: pass`. Mute, a busy task, a recent
-   reply, or a timing gate can also keep the bot quiet. With durable ingress
+   event names and counts. Look for `Meta path: passive gate silence`,
+   `Meta path: timing gate silence`, `Meta attention ingested` and `CodeAct task`.
+   Mute, a busy task, a recent reply, or a timing gate can keep the bot quiet.
+   With durable ingress
    enabled, bind the mapped ID and time bounds (Unix milliseconds) in a
    read-only SQLite session to count intake and QQ Heart candidates.
 

@@ -3,7 +3,8 @@ const f = vi.hoisted(() => ({ session: vi.fn(), requeue: vi.fn(), size: vi.fn() 
 vi.mock('../../../src/env.js', () => ({ env: () => ({ META_SUBAGENT_ENABLED: true, META_TICK_MS: 30_000 }) }));
 vi.mock('../../../src/startup/ownership.js', () => ({ getStartupOwnership: () => ({}), ownsMetaLoop: () => true }));
 vi.mock('../../../src/meta/session.js', () => ({ runMetaSession: f.session }));
-vi.mock('../../../src/meta/global-state.js', () => ({ getGlobalState: () => ({ drainCallbacks: async () => [] }) }));
+vi.mock('../../../src/meta/global-state.js', () => ({ getGlobalState: () => ({ drainCallbacks: async () => [],
+  ackCallbacks: async () => {}, requeueCallbacks: async () => {} }) }));
 vi.mock('../../../src/meta/attention.js', () => ({ getAttentionAccumulator: () => ({
   size: f.size, flush: async () => [{ id: 'synthetic' }], requeue: f.requeue,
 }) }));

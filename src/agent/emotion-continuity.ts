@@ -8,8 +8,9 @@ import type { MessageEventIdentity } from '../shared/event-identity.js';
 import { findConversationRef, isPlatformInternalId } from '../platform/identity-store.js';
 import { getCognitiveEvent } from './cognitive-events.js';
 import { buildConversationField, deriveInnerStateFromConversationField, type ConversationField } from './conversation-field.js';
-import { getLatestInnerState, recordInnerState, type NyatosStateRecord } from './nyatos-state.js';
+import { getLatestInnerState, listAffectEpisodes, recordInnerState, type NyatosStateRecord } from './nyatos-state.js';
 import { parseInnerState, type InnerState } from './nyatos-contracts.js';
+import { activeAffectIntensity, renderAffectExpressionHint } from './affect.js';
 import { hasCurrentProcessWakeSource } from './cognitive-continuity.js';
 
 export function hasCurrentEmotionSource(chatId: number, value: unknown): value is MessageEventIdentity {
@@ -88,11 +89,16 @@ export async function observeInnerStateForEvent(chatId: number, eventId: string)
 export function getInnerStateTendencies(chatId: number): string[] {
   if (!env().EMOTION_CONTINUITY_ENABLED) return [];
   try {
+    const nowSec = Math.floor(Date.now() / 1000);
     const state = getLatestInnerState({ visibility: 'chat', chatId })?.value;
-    if (!state) return [];
-    const elapsed = Math.max(0, Math.floor(Date.now() / 1000) - state.updatedAt);
+    const elapsed = state ? Math.max(0, nowSec - state.updatedAt) : 0;
     const retained = Math.exp(-elapsed / (6 * 3600));
     const choices: Array<{ weight: number; text: string }> = [];
+    for (const record of listAffectEpisodes({ visibility: 'chat', chatId }, 6, nowSec)) {
+      const text = renderAffectExpressionHint(record.value, nowSec);
+      if (text) choices.push({ weight: 0.55 + activeAffectIntensity(record.value, nowSec) * 0.45, text });
+    }
+    if (!state) return choices.sort((a, b) => b.weight - a.weight).slice(0, 2).map((item) => item.text);
     if (state.commitments.length) choices.push({ weight: 0.65, text: '你还记得有答应过的事尚未明确完成，遇到相关话题会留心' });
     if (state.aversions.length) choices.push({ weight: 0.45, text: '你有一些已经记下的边界，不必为了迎合而勉强自己' });
     if (state.curiosity * retained > 0.4) choices.push({ weight: state.curiosity * retained, text: '你对刚才的话题还留着一点好奇，愿意沿着具体细节继续想' });

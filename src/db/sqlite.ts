@@ -3,8 +3,10 @@ import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { env } from '../env.js';
 import { logger } from '../shared/logger.js';
+import { acquireAuthorityLock, type AuthorityLock } from './authority-lock.js';
 
 let _db: Database.Database | undefined;
+let _authorityLock: AuthorityLock | undefined;
 
 export function getDb(): Database.Database {
   if (!_db) {
@@ -18,7 +20,16 @@ export function getDb(): Database.Database {
       mkdirSync(dir, { recursive: true });
     }
 
-    _db = new Database(dbPath);
+    if (!isVitest && env().SQLITE_AUTHORITY_LOCK_ENABLED) {
+      _authorityLock = acquireAuthorityLock(dbPath);
+    }
+    try {
+      _db = new Database(dbPath);
+    } catch (error) {
+      _authorityLock?.release();
+      _authorityLock = undefined;
+      throw error;
+    }
     _db.pragma('journal_mode = WAL');
     _db.pragma('foreign_keys = ON');
     _db.pragma('busy_timeout = 5000');
@@ -84,4 +95,6 @@ export function closeDb(): void {
     _db.close();
     _db = undefined;
   }
+  _authorityLock?.release();
+  _authorityLock = undefined;
 }

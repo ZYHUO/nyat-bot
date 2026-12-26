@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 // to load in a unit test. This mirrors the exact predicate so the *decision*
 // stays covered: which slash commands are allowed to skip the floor heuristic.
 //
-// Keep in sync with src/pipeline/pipeline.ts (`isOwnSlashCommand`).
+// Keep in sync with src/meta/commands.ts (`parseOwnSlashCommand`).
 function isOwnSlashCommand(
   text: string,
   botUsername: string,

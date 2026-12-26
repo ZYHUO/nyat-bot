@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { FormattedMessage } from '../../../src/shared/types.js';
 
 vi.mock('../../../src/env.js', () => {
-  const e: Record<string, unknown> = { BOT_DELEGATION_ENABLED: true, BOT_DELEGATION_COOLDOWN_SEC: 60, BOT_NICKNAMES: ['本喵'], BOT_USERNAME: 'hunhebi_bot' };
+  const e: Record<string, unknown> = { BOT_DELEGATION_ENABLED: true, BOT_DELEGATION_COOLDOWN_SEC: 60, BOT_NICKNAMES: ['本喵'], BOT_USERNAME: 'example_nyat_bot' };
   return { env: () => e, _e: e };
 });
 vi.mock('../../../src/shared/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() } }));
@@ -69,8 +69,8 @@ describe('executeUseBotCommand 安全门', () => {
 
   it('可代发 → 发 @指向命令 + 登记 pending + 过渡指示', async () => {
     profile = { usage_syntax: '/geo <IP>' }; why = null;
-    const r = await executeUseBotCommand(-100, 'uzumaru_geoip_bot', '/geo', '8.8.8.8');
-    expect(sendMessage).toHaveBeenCalledWith(-100, '/geo@uzumaru_geoip_bot 8.8.8.8');
+    const r = await executeUseBotCommand(-100, 'example_geoip_bot', '/geo', '8.8.8.8');
+    expect(sendMessage).toHaveBeenCalledWith(-100, '/geo@example_geoip_bot 8.8.8.8');
     expect(store.has(PENDING_KEY(-100))).toBe(true);
     expect(r).toMatch(/不要编造|过渡话|我帮你问问/);
   });
@@ -101,11 +101,11 @@ describe('executeUseBotCommand 安全门', () => {
 });
 
 describe('tryHandleDelegationReceipt 回执处理', () => {
-  function setPending() { store.set(PENDING_KEY(-100), JSON.stringify({ bot: 'uzumaru_geoip_bot', command: '/geo', args: '8.8.8.8', sentMid: 1, issuedAt: 1 })); }
+  function setPending() { store.set(PENDING_KEY(-100), JSON.stringify({ bot: 'example_geoip_bot', command: '/geo', args: '8.8.8.8', sentMid: 1, issuedAt: 1 })); }
 
   it('flag 关 → 不处理', async () => {
     envVals['BOT_DELEGATION_ENABLED'] = false; setPending();
-    expect(await tryHandleDelegationReceipt(-100, bmsg({ username: 'uzumaru_geoip_bot', textContent: 'IP: ...' }), 9999)).toBe(false);
+    expect(await tryHandleDelegationReceipt(-100, bmsg({ username: 'example_geoip_bot', textContent: 'IP: ...' }), 9999)).toBe(false);
   });
 
   it('非目标 bot 且无关联 → 不处理', async () => {
@@ -131,14 +131,14 @@ describe('tryHandleDelegationReceipt 回执处理', () => {
 
   it('进度占位(⏳ Querying)→ 不消费,继续等', async () => {
     setPending();
-    const r = await tryHandleDelegationReceipt(-100, bmsg({ username: 'uzumaru_geoip_bot', textContent: '⏳ Querying all APIs...' }), 9999);
+    const r = await tryHandleDelegationReceipt(-100, bmsg({ username: 'example_geoip_bot', textContent: '⏳ Querying all APIs...' }), 9999);
     expect(r).toBe(false);
     expect(store.has(PENDING_KEY(-100))).toBe(true); // pending 还在
   });
 
   it('只有按钮无正文(可能占位)→ 不消费、继续等(review #5)', async () => {
     setPending();
-    const r = await tryHandleDelegationReceipt(-100, bmsg({ username: 'uzumaru_geoip_bot', textContent: '', inlineKeyboard: [{ text: '确认身份', callbackData: 'x' }] }), 9999);
+    const r = await tryHandleDelegationReceipt(-100, bmsg({ username: 'example_geoip_bot', textContent: '', inlineKeyboard: [{ text: '确认身份', callbackData: 'x' }] }), 9999);
     expect(r).toBe(false);
     expect(store.has(PENDING_KEY(-100))).toBe(true); // pending 保留,等后续真结果
     expect(sendMessage).not.toHaveBeenCalled();
@@ -146,7 +146,7 @@ describe('tryHandleDelegationReceipt 回执处理', () => {
 
   it('媒体回执无正文 → 消费 + 致意(不答"没查到",review #6)', async () => {
     setPending();
-    const r = await tryHandleDelegationReceipt(-100, bmsg({ username: 'uzumaru_geoip_bot', textContent: '', audioFileId: 'aud123' }), 9999);
+    const r = await tryHandleDelegationReceipt(-100, bmsg({ username: 'example_geoip_bot', textContent: '', audioFileId: 'aud123' }), 9999);
     expect(r).toBe(true);
     expect(store.has(PENDING_KEY(-100))).toBe(false);
     expect(sendMessage).toHaveBeenCalledTimes(1);
@@ -155,14 +155,14 @@ describe('tryHandleDelegationReceipt 回执处理', () => {
   it('长进度句(>40字)→ 仍识别为占位,继续等(review #9)', async () => {
     setPending();
     const long = '正在查询您请求的IP地址归属信息以及相关的网络服务商数据,请稍候片刻马上就好';
-    const r = await tryHandleDelegationReceipt(-100, bmsg({ username: 'uzumaru_geoip_bot', textContent: long }), 9999);
+    const r = await tryHandleDelegationReceipt(-100, bmsg({ username: 'example_geoip_bot', textContent: long }), 9999);
     expect(r).toBe(false);
     expect(store.has(PENDING_KEY(-100))).toBe(true);
   });
 
   it('最终文本结果 → 消费 + 清 pending + 生成回复', async () => {
     setPending();
-    const r = await tryHandleDelegationReceipt(-100, bmsg({ username: 'uzumaru_geoip_bot', textContent: 'IP: 8.8.8.8 ASN Google US' }), 9999);
+    const r = await tryHandleDelegationReceipt(-100, bmsg({ username: 'example_geoip_bot', textContent: 'IP: 8.8.8.8 ASN Google US' }), 9999);
     expect(r).toBe(true);
     expect(store.has(PENDING_KEY(-100))).toBe(false);
     expect(sendMessage).toHaveBeenCalledTimes(1);
@@ -196,7 +196,7 @@ describe('maybeRegisterTypedDelegation(模型直接打命令也能接回执)', (
   });
 
   it('@自己 → 不登记', async () => {
-    await maybeRegisterTypedDelegation(-100, '/help@hunhebi_bot', 555);
+    await maybeRegisterTypedDelegation(-100, '/help@example_nyat_bot', 555);
     expect(store.has(PENDING_KEY(-100))).toBe(false);
   });
 });

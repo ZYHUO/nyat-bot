@@ -57,7 +57,7 @@ describe('时间感知的 ignored', () => {
     entry.timestamp = past;                       // 把时间拨到 11 分钟前
     store.get(key)!.set('900', JSON.stringify(entry));
 
-    await checkOutcome(chat, neutral, 'hunhebi_bot');   // 只来 1 条人类消息
+    await checkOutcome(chat, neutral, 'example_nyat_bot');   // 只来 1 条人类消息
     const row = getDb().prepare('select outcome from self_replies where bot_message_id=900').get() as { outcome: string };
     expect(row.outcome).toBe('ignored');
   });
@@ -70,7 +70,7 @@ describe('时间感知的 ignored', () => {
     const entry = JSON.parse(store.get(key)!.get('901')!);
     entry.timestamp = Math.floor(Date.now() / 1000) - 60;   // 1 分钟前
     store.get(key)!.set('901', JSON.stringify(entry));
-    await checkOutcome(chat, neutral, 'hunhebi_bot');
+    await checkOutcome(chat, neutral, 'example_nyat_bot');
     const row = getDb().prepare('select outcome from self_replies where bot_message_id=901').get() as { outcome: string };
     expect(row.outcome).toBe('unknown');   // 继续等
   });
@@ -79,7 +79,7 @@ describe('时间感知的 ignored', () => {
     const chat = -202;
     recordSelfReply(chat, 0, 1, '我说的话', 902);
     await recordReply(chat, 902, 1, 0, '', '我说的话', 'codeact_speak');
-    for (let i = 0; i < 5; i++) await checkOutcome(chat, { ...neutral, messageId: 1000 + i }, 'hunhebi_bot');
+    for (let i = 0; i < 5; i++) await checkOutcome(chat, { ...neutral, messageId: 1000 + i }, 'example_nyat_bot');
     const row = getDb().prepare('select outcome from self_replies where bot_message_id=902').get() as { outcome: string };
     expect(row.outcome).toBe('ignored');
   });

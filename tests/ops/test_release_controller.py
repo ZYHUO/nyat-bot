@@ -152,6 +152,27 @@ class ReleaseControllerTests(unittest.TestCase):
         self.assertEqual(self.driver.running, A)
         self.assertFalse(self.controller.journal_path.exists())
 
+    def test_seal_records_and_rechecks_the_dist_inventory(self):
+        manifest_path = Path(self.cfg['release_root']) / B / release.MANIFEST
+        manifest = json.loads(manifest_path.read_text())
+        self.assertEqual(manifest['dist'], {'index.js': release.file_sha256(
+            Path(self.cfg['release_root']) / B / 'dist/index.js')})
+        manifest_path.chmod(0o644)
+        manifest['dist']['index.js'] = '0' * 64
+        manifest_path.write_text(json.dumps(manifest))
+        manifest_path.chmod(0o444)
+        with self.assertRaisesRegex(release.Refused, 'release_dist_mismatch'):
+            release.verify_release(self.cfg, B)
+
+    def test_legacy_sealed_release_without_dist_field_still_verifies_payload(self):
+        manifest_path = Path(self.cfg['release_root']) / B / release.MANIFEST
+        manifest = json.loads(manifest_path.read_text())
+        del manifest['dist']
+        manifest_path.chmod(0o644)
+        manifest_path.write_text(json.dumps(manifest))
+        manifest_path.chmod(0o444)
+        self.assertEqual(release.verify_release(self.cfg, B)['release'], B)
+
     def test_immutable_payload_migration_and_state_contract_gates_before_stop(self):
         self.make_release(C, migration='CREATE TABLE changed(id INTEGER);')
         with self.assertRaisesRegex(release.Refused, 'migrations_changed'):
@@ -165,7 +186,7 @@ class ReleaseControllerTests(unittest.TestCase):
         manifest.chmod(0o444)
         with self.assertRaisesRegex(release.Refused, 'state_contract_mismatch'):
             self.controller.activate(B)
-        payload = Path(self.cfg['release_root']) / B / 'dist/index.js'
+        payload = Path(self.cfg['release_root']) / B / '.env.example'
         payload.chmod(0o644)
         payload.write_text('tampered payload')
         payload.chmod(0o444)

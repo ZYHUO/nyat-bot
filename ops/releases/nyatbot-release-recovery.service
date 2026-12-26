@@ -7,7 +7,8 @@ Type=oneshot
 RemainAfterExit=yes
 User=root
 # Only resets a stopped unit's selection; never starts the dependent bot here.
-ExecStart=/usr/bin/python3 /opt/nyatbot-release-control/release-controller.py --config /etc/nyatbot-release-control/config.json recover-selection
+ExecStartPre=/opt/nyatbot-python/bin/python3.12 /opt/nyatbot-release-control/check-python-runtime.py
+ExecStart=/opt/nyatbot-python/bin/python3.12 /opt/nyatbot-release-control/release-controller.py --config /etc/nyatbot-release-control/config.json recover-selection
 TimeoutStartSec=10min
 UMask=0077
 NoNewPrivileges=true

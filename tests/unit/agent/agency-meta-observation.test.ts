@@ -32,6 +32,13 @@ beforeEach(() => {
 });
 
 describe('Meta dispatch Agency observation bridge', () => {
+  it('yields before the first SQLite access even for fire-and-forget callers', async () => {
+    const pending = recordMetaDispatchObservation({ chatId: -100, layer: 'L1', quoteMessageIds: [91] });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM agency_runs').get()).toEqual({ count: 0 });
+    await pending;
+    expect(db.prepare('SELECT COUNT(*) AS count FROM agency_runs').get()).toEqual({ count: 1 });
+  });
+
   it('persists bounded structured intent and defers it in shadow mode', async () => {
     const result = await recordMetaDispatchObservation({
       chatId: -100,

@@ -83,23 +83,23 @@ describe('host sendText protocol-leak guard', () => {
   });
 
   it('strips API-call lines from model text and sends the rest', async () => {
-    const host = createHostApi(6251541967, { onEnd: () => {} });
+    const host = createHostApi(1000000001, { onEnd: () => {} });
     await host.telegram.sendText('早安主人～昨晚睡得好嘛喵？\nruntime.endTask("no_update")\nendTask("no_update")');
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(sendMessage.mock.calls[0]?.[1]).toBe('早安主人～昨晚睡得好嘛喵？');
   });
 
   it('rejects when the entire payload is API-call syntax', async () => {
-    const host = createHostApi(6251541967, { onEnd: () => {} });
+    const host = createHostApi(1000000001, { onEnd: () => {} });
     await expect(host.telegram.sendText('runtime.endTask("no_update")')).rejects.toThrow(/sendText_protocol_leak/);
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
   it('plain natural text unaffected', async () => {
-    const host = createHostApi(6251541967, { onEnd: () => {} });
+    const host = createHostApi(1000000001, { onEnd: () => {} });
     await host.telegram.sendText('本喵上课摸鱼写了篇CERN换系统的八卦笔记（真的超有意思）');
     expect(sendMessage).toHaveBeenCalledWith(
-      6251541967,
+      1000000001,
       '本喵上课摸鱼写了篇CERN换系统的八卦笔记（真的超有意思）',
       undefined,
       undefined,

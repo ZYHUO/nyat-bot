@@ -67,10 +67,8 @@ export const selfSection = {
   // 输出必须人工/对拍复核。关时零足迹;开时 `mundo` usage 可被显式路由(设某
   // AI_USAGE_X_LABEL=mundo,或 Redis 运行时路由覆盖),自带兜底链降级到可靠模型。
   MUNDO_ENABLED: booleanFromEnv.default(false),
-  // 「深想」:群里 @bot / 回复 bot 的**硬技术问题**,正常回复照常,同时后台丢给
-  // mundo 深推理,想好了补发一条「我仔细想了下:…」。只对直接问 + 廉价判定为硬技术
-  // 的触发(低频),失败/回退/空则不补发(静默)。默认关;依赖 MUNDO_ENABLED。
-  DEEP_THINK_ENABLED: booleanFromEnv.default(false),
+  // （DEEP_THINK_ENABLED 2026-12-25 退役：唯一读者是已删除的 deep-think.ts。
+  //   不再把“深度思考”做成回复前旁路 LLM；需要深推理的任务走 CodeAct/MUNDO。）
   // P1-D gate 有状态化:把最近 5 次真实 LLM 决策注入 gate prompt(对齐 MaiBot
   // gate 与 planner 共享历史、看得到自己过往节奏判断)。
   TIMING_GATE_HISTORY_ENABLED: booleanFromEnv.default(false),
@@ -78,13 +76,6 @@ export const selfSection = {
   // 沉默不插嘴;direct 已在上游 bypass;强债务转保护性 wait)。llm_call_failed
   // (网络)仍 fail-open。与仓库约定一致:行为变化默认关,.env 显式开。
   TIMING_GATE_FAIL_CLOSED: booleanFromEnv.default(false),
-  // P2-F wait 到点回访时注入 [等待结束] 提示(仅 TURN_WAIT_RESUME_ENABLED 路径)。
-  TIMING_WAIT_HINT_ENABLED: booleanFromEnv.default(false),
-
-  // 心情/精力 → humanizer 参数调制 (Opus 评审: 随机性不该是 IID;
-  // 累/被怼时回复更短更敷衍, 心情好时更活泼)。合并序: 群风格 < mood-tune <
-  // 运营 override < ASI self-tune。
-  MOOD_TUNE_ENABLED: booleanFromEnv.default(false),
 
   // 好感非对称动力学 (Opus 评审: 信任慢升快降 —— 伤害一次掉很多,
   // 修复要几十次正交互)。开启后正 delta × UP(慢), 负 delta × DOWN(快)。
@@ -111,4 +102,8 @@ export const selfSection = {
   // 为什么默认 OFF：不是怕花钱，是"改生产日志路径"本身要谨慎
   // （round 66：改坏了不会响）。验红覆盖"关时行为不变"。
   SEND_LOG_FULL_TEXT: booleanFromEnv.default(false),
+  // 日志正文诊断：默认 OFF，日志只写 textLen + textHash（前 12 位 sha256）。
+  // 开启后才附带 diagPreview（截断片段），用于需要人工核对措辞的受控排查。
+  // 独立于 SEND_LOG_FULL_TEXT：后者只控制 host sendText 的完整发送正文。
+  SEND_LOG_PREVIEW_ENABLED: booleanFromEnv.default(false),
 };

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // round 3 回归（用户报「bot 的反 ad 实际并没有工作」）。
 //
 // `noteInbound` 是反广告**唯一**的数据写入方，而它原来只在
-// `pipeline/pipeline.ts:201`（legacy 的 processPipeline）。生产人类消息在
+// 旧的 `pipeline/pipeline.ts`（已退役）。生产人类消息在
 // `bot/handlers/message.ts:280` 就分来 Meta，永不进 processPipeline。
 // 结果：授权键写了、读者每回合跑、**账本里一条数据都没有** →
 // `[噪声]` 永远空 → 模型看不到刷屏。

@@ -1,14 +1,14 @@
 // ────────────────────────────────────────
 // Meta ingress feature intercepts — NL/gacha/game/DM-relay that must not
-// wait for CodeAct (and must not be lost when Meta owns the chat).
+// wait for CodeAct. Slash commands and checkin/stats live in meta/commands.ts.
 // Returns:
-//   'legacy'  — fall through to pipeline (e.g. /checkin NL needs reply LLM inject)
 //   'handled' — already replied / done; caller must not Attention-ingest
 //   'continue'— normal Meta Attention path
 // ────────────────────────────────────────
 
 import type { FormattedMessage } from '../shared/types.js';
 import { logger } from '../shared/logger.js';
+import { logTextMeta } from '../shared/log-text.js';
 import { sender } from '../pipeline/shared.js';
 import { getMuteState } from '../tracking/user-profile.js';
 import { detectCommandIntent } from '../pipeline/nl-commands.js';
@@ -20,24 +20,7 @@ import { isPlatformInternalId } from '../platform/identity-store.js';
 import { incrCounter } from '../metrics/registry.js';
 
 
-export type MetaIngressResult = 'legacy' | 'handled' | 'continue';
-
-/**
- * Cheap pre-bookkeeping classify: messages that must hit legacy reply injection
- * (checkin/stats) or explicit slash should fall through before Meta ctx writes.
- */
-export function metaNeedsLegacyPipeline(
-  chatId: number,
-  text: string,
-  isDirect: boolean,
-): boolean {
-  const raw = (text || '').trim();
-  if (/^\s*\//.test(raw)) return true;
-  const addressed = chatId > 0 || isDirect;
-  if (!addressed) return false;
-  const intent = detectCommandIntent(raw);
-  return intent?.kind === 'llm';
-}
+export type MetaIngressResult = 'handled' | 'continue';
 
 /** Mute gate mirrored from pipeline.ts (level 2 always; level 1 unless direct). */
 export function metaMuteBlocksReply(
@@ -73,7 +56,7 @@ export async function tryMetaIngressIntercepts(
   //       → 读者 `renderAdPressure` 在 Meta 侧、每回合都跑 ✓
   //       → **但没有任何人往账本里写数据** → `[噪声]` 永远是空 → 模型看不到刷屏
   //
-  // Redis 实测证据：两个授权群（-1004384664699 / -1003184176508）名下
+  // Redis 实测证据：两个授权群（-1001000000004 / -1001000000002）名下
   // `xxb:trench:antiad:win:*` **一条都没有**；仅有的两条 win 键属于另外两个群
   // （-2790030956 / -2790030690，匿名管理员 uid），是走 legacy 的那 2% 留下的。
   //
@@ -111,9 +94,9 @@ export async function tryMetaIngressIntercepts(
   //
   // round 167：**但"没被寻址时也试一次"是错的。**
   //
-  // 2026-09-23 15:05 现场（群 -1003184176508）：
+  // 2026-09-23 15:05 现场（群 -1001000000002）：
   //   15:05:10 IN "global-warp有无搞头"   ← 没 @ 没回复任何人
-  //   15:05:20 Delegation: command sent → uzumaru_geoip_bot cmd=/geo   ← 无参数
+  //   15:05:20 Delegation: command sent → example_geoip_bot cmd=/geo   ← 无参数
   // 用户抱怨「不会用别的 bot」。真根因不是捏造参数，是**闲聊能借到命令**——
   // 这条条件让命令路由变成"任何 >=3 字的群消息都撞一次"的抽奖机。
   //
@@ -133,7 +116,7 @@ export async function tryMetaIngressIntercepts(
       // round 75 家族：跳过也要可观测。否则下次说不清"没触发"还是"被拦了"。
       incrCounter('command_router_skip_unaddressed_total', { chat: String(chatId) });
       logger.info(
-        { chatId, preview: text.slice(0, 40) },
+        { chatId, ...logTextMeta(text, 40) },
         'command router: skipped (message did not address the bot)',
       );
     }
@@ -141,9 +124,9 @@ export async function tryMetaIngressIntercepts(
 
   // ── 人在纠正/生气 → 群冷却（round 61，新 goal）──
   //
-  // 实测（2026-09-23，-1004430867819，0/18 没人接）：
+  // 实测（2026-09-23，-1001000000005，0/18 没人接）：
   //   04:49-04:56 bot 连刷 14 条同一件事的变体，而群里的人已经在纠正它：
-  //     @hunhebi_bot 再说一次，我的节点没有炸（生气）
+  //     @example_nyat_bot 再说一次，我的节点没有炸（生气）
   //   人在纠正，它还在刷。这个群 0% 有人接的真相：刷的内容没人想接，
   //   人只在纠正它——"纠正"没被算进 replied/reacted，所以我量成了 0%。
   //
@@ -212,9 +195,8 @@ export async function tryMetaIngressIntercepts(
 
   // ── 控制指令（别理我 / 可以说话了 / 记住X / 忘掉X）──
   //
-  // 2026-09-21：这段逻辑此前**只在 legacy 的 `pipeline/stages/deliver.ts:293`**
-  // （`generateAndSendReplies` ← `runPostJudge` ← `processPipeline`）。
-  // `classifyDirective` 全库只有一个调用方，就是那一处。
+  // 2026-09-21：这段逻辑此前只在 legacy delivery 阶段调用，
+  // 生产主路径 Meta 完全绕过它。`classifyDirective` 当时全库只有一个调用方。
   // 于是生产主路径 Meta 上，用户跟 bot 说"别理我"**完全没反应**——
   // 而这是用户点名要的"前置功能"那一类（和 time gate 同级）。
   //

@@ -345,7 +345,7 @@
 
     Market.clear(dom.detailFacts);
     addFact('提交 ID', submission.id);
-    addFact('插件 ID', submission.pluginId);
+    addFact('Mod ID', submission.pluginId);
     addFact('版本', submission.version || '—');
     addFact('提交时间', Market.formatDate(submission.createdAt));
     addFact('提交者', submission.submitter || '匿名');

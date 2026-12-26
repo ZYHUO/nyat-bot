@@ -13,6 +13,7 @@ const nativeDir = join(dirname(fileURLToPath(import.meta.url)), '../../../native
 // index.js is committed as the napi loader; the .node binary is gitignored and
 // only present after `npm run build:nyatdb`. Skip when the addon isn't loadable.
 const nativeReady = builtAddonAvailable();
+const requireNative = process.env['NYATBOT_REQUIRE_NATIVE_TEST'] === '1';
 
 function builtAddonAvailable(): boolean {
   if (!existsSync(join(nativeDir, 'index.js'))) return false;
@@ -23,8 +24,9 @@ function builtAddonAvailable(): boolean {
   }
 }
 
-describe.skipIf(!nativeReady)('NyatDB native Step3', () => {
+describe.skipIf(!nativeReady && !requireNative)('NyatDB native Step3', () => {
   it('loads addon', () => {
+    expect(nativeReady, 'NYATBOT_REQUIRE_NATIVE_TEST=1 requires a built NyatDB native addon').toBe(true);
     expect(isNyatDbNativeAvailable()).toBe(true);
     expect(nativeVersion()).toMatch(/^\d+\.\d+\.\d+/);
   });
@@ -35,7 +37,7 @@ describe.skipIf(!nativeReady)('NyatDB native Step3', () => {
       const db = openNyatDbNative({ path: dir, syncEvery: 1, poolFrames: 64 });
       expect(db.stats().pages).toBeGreaterThanOrEqual(5);
 
-      const chatId = -1002767093213;
+      const chatId = -1001000000014;
       db.chatAppend(chatId, {
         messageId: 1,
         ts: 1_700_000_001,

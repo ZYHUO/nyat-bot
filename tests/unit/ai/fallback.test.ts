@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { parseJudgeAction } from '../../../src/pipeline/judge/micro.js';
+import { parseJudgeAction } from '../../../src/ai/judge-parse.js';
 
 // We test parseJudgeAction separately — it's a pure function
 // For callWithFallback tests, we mock the AI provider

@@ -31,18 +31,29 @@ function multiChain(): Record<string, unknown> {
 const redisMock = {
   multi: () => multiChain(),
   lrange: vi.fn(async (k: string) => lists.get(k) ?? []),
+  eval: vi.fn(async (script: string, _keyCount: number, queueKey: string, indexKey: string, chatId: string) => {
+    if (script.includes("redis.call('LRANGE'")) {
+      const items = [...(lists.get(queueKey) ?? [])];
+      lists.delete(queueKey);
+      sets.get(indexKey)?.delete(chatId);
+      return items;
+    }
+    if (script.includes("redis.call('LLEN'")) {
+      if ((lists.get(queueKey)?.length ?? 0) === 0) {
+        sets.get(indexKey)?.delete(chatId);
+        return 1;
+      }
+      return 0;
+    }
+    throw new Error('unexpected Lua script');
+  }),
   smembers: vi.fn(async (k: string) => [...(sets.get(k) ?? [])]),
   srem: vi.fn(async (k: string, v: string) => { sets.get(k)?.delete(v); return 1; }),
 };
 vi.mock('../../../src/db/redis.js', () => ({ getRedis: () => redisMock }));
 
-// 默认所有群可回放(turn actor);单测里临时改成 false 验证非 actor 丢弃
-let actorChat = true;
-vi.mock('../../../src/pipeline/turn/flags.js', () => ({
-  isTurnActorChat: () => actorChat,
-}));
 vi.mock('../../../src/meta/flags.js', () => ({
-  isMetaSubagentChat: () => false,
+  isMetaSubagentChat: () => true,
 }));
 
 const { pushSleepPending, clearSleepPending, listSleepPendingChats, takeSleepPending, peekSleepQueues } =
@@ -58,7 +69,6 @@ const entry = (messageId: number) => ({
 beforeEach(() => {
   lists.clear();
   sets.clear();
-  actorChat = true;
   vi.clearAllMocks();
 });
 
@@ -74,15 +84,7 @@ describe('sleep-queue', () => {
     expect(await listSleepPendingChats()).toEqual([-100]);
   });
 
-  it('非 turn-actor 群不入队、返回 false(回放不出去,别假装攒着)', async () => {
-    actorChat = false;
-    const ok = await pushSleepPending(-100, { entry: entry(1), rule: 'mention_self', ts: 1 });
-    expect(ok).toBe(false);
-    expect(lists.get('xxb:sleep:pendingq:-100')).toBeUndefined();
-    expect(await listSleepPendingChats()).toEqual([]);
-  });
-
-  it('turn-actor 群入队返回 true', async () => {
+  it('Meta 群入队返回 true', async () => {
     expect(await pushSleepPending(-100, { entry: entry(1), rule: 'heart', ts: 1 })).toBe(true);
   });
 
@@ -94,6 +96,45 @@ describe('sleep-queue', () => {
     expect(items.map((i) => i.entry.messageId)).toEqual([1, 2, 3]);
     expect(await takeSleepPending(-100)).toEqual([]);
     expect(await listSleepPendingChats()).toEqual([]);
+  });
+
+  it('原子取走旧欠账后，新入队消息仍留在队列和 chat 索引', async () => {
+    await pushSleepPending(-100, { entry: entry(1), rule: 'heart', ts: 1 });
+    redisMock.eval.mockImplementationOnce(async (script, _keyCount, queueKey, indexKey, chatId) => {
+      expect(script).toContain("redis.call('LRANGE'");
+      const items = [...(lists.get(queueKey) ?? [])];
+      lists.delete(queueKey);
+      sets.get(indexKey)?.delete(chatId);
+      // Ordered after the atomic take: this message must survive for the next pass.
+      await pushSleepPending(-100, { entry: entry(2), rule: 'mention_self', ts: 2 });
+      return items;
+    });
+
+    const taken = await takeSleepPending(-100);
+    expect(taken.map((item) => item.entry.messageId)).toEqual([1]);
+    expect((await takeSleepPending(-100)).map((item) => item.entry.messageId)).toEqual([2]);
+    expect(await listSleepPendingChats()).toEqual([]);
+  });
+
+  it('peek 观察到空队列后并发入队时保留新 chat 索引', async () => {
+    await pushSleepPending(-100, { entry: entry(1), rule: 'heart', ts: 1 });
+    await takeSleepPending(-100);
+    sets.set('xxb:sleep:pendingq:chats', new Set(['-100']));
+
+    redisMock.lrange.mockImplementationOnce(async (queueKey) => {
+      const items = lists.get(queueKey) ?? [];
+      await pushSleepPending(-100, { entry: entry(2), rule: 'mention_self', ts: 2 });
+      return items;
+    });
+    redisMock.eval.mockImplementationOnce(async (script, _keyCount, queueKey, indexKey, chatId) => {
+      expect(script).toContain("redis.call('LLEN'");
+      if ((lists.get(queueKey)?.length ?? 0) === 0) sets.get(indexKey)?.delete(chatId);
+      return 0;
+    });
+
+    expect(await peekSleepQueues()).toEqual([]);
+    expect(await listSleepPendingChats()).toEqual([-100]);
+    expect((await takeSleepPending(-100)).map((item) => item.entry.messageId)).toEqual([2]);
   });
 
   it('点名规则集合导出给消费方挑锚点/标 direct', async () => {

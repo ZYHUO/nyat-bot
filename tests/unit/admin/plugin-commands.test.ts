@@ -35,6 +35,7 @@ function deps(overrides: Partial<PluginCommandDeps> = {}): PluginCommandDeps {
       setEnabled: vi.fn(async () => true),
       listInstalled: vi.fn(async () => []),
       listUpdates: vi.fn(async () => []),
+      importFile: vi.fn(async () => ({ id: 'demo-mod', version: '1.0.0', enabled: true, installedAt: 1, bundleSha256: 'a'.repeat(64) })),
     } as unknown as PluginCommandDeps['manager'],
     reload: vi.fn(async () => undefined),
     send: vi.fn(async () => 1),
@@ -68,6 +69,11 @@ describe('plugin command parsing', () => {
     expect(parsePluginCommand('启用插件 demo-plugin')).toEqual({ action: 'enable', id: 'demo-plugin' });
     expect(parsePluginCommand('禁用插件 demo-plugin')).toEqual({ action: 'disable', id: 'demo-plugin' });
     expect(parsePluginCommand('插件帮助')).toEqual({ action: 'help' });
+    expect(parsePluginCommand('有什么 mod')).toEqual({ action: 'market', query: '' });
+    expect(parsePluginCommand('搜索 mod 天气')).toEqual({ action: 'market', query: '天气' });
+    expect(parsePluginCommand('安装 mod demo-mod')).toEqual({ action: 'install', id: 'demo-mod' });
+    expect(parsePluginCommand('查看已安装 mod')).toEqual({ action: 'installed' });
+    expect(parsePluginCommand('导入 mod /opt/nyatbot/mods/demo.mod.json')).toEqual({ action: 'import', source: '/opt/nyatbot/mods/demo.mod.json' });
     expect(parsePluginCommand('普通聊天')).toBeNull();
   });
 });
@@ -89,6 +95,14 @@ describe('plugin admin command boundary', () => {
     expect(d.manager.install).toHaveBeenCalledWith('demo-plugin');
     expect(d.reload).toHaveBeenCalledOnce();
     expect(d.send).toHaveBeenCalledWith(100, expect.stringContaining('已安装'), 1);
+  });
+
+  it('imports a local mod through the same admin and hot-reload boundary', async () => {
+    const d = deps();
+    expect(await tryHandlePluginCommand(update('导入 mod /opt/nyatbot/mods/demo.mod.json'), d)).toBe(true);
+    expect(d.manager.importFile).toHaveBeenCalledWith('/opt/nyatbot/mods/demo.mod.json');
+    expect(d.reload).toHaveBeenCalledOnce();
+    expect(d.send).toHaveBeenCalledWith(100, expect.stringContaining('已导入 demo-mod'), 1);
   });
 
   it('consumes recognized commands from non-admins without calling the manager', async () => {

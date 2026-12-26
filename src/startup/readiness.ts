@@ -22,10 +22,13 @@ interface ReadinessOptions {
   tasksEnabled: boolean;
   oneBotEnabled: boolean;
   nyatDbEnabled: boolean;
+  memoryEnabled: boolean;
   releaseId: string;
   pid: number;
   processStartedAt: number;
   timeoutMs?: number;
+  memoryTimeoutMs?: number;
+  memoryFreshnessMs?: number;
   pollFreshnessMs?: number;
 }
 
@@ -33,6 +36,9 @@ interface ReadinessDependencies {
   redis: RedisStatus & { ping(): Promise<string> };
   querySqlite(): void;
   queryNyatDb(): void;
+  queryQdrant(): Promise<void>;
+  queryEmbedder(): Promise<void>;
+  queryDist(): void;
   cronRunning(): boolean;
   metaRunning(): boolean;
   oneBotReady(): boolean;
@@ -52,6 +58,8 @@ export class StartupReadiness {
   private registeredWebhook = false;
   private readonly workers = new Map<WorkerName, () => boolean>();
   private pendingPing: Promise<boolean> | undefined;
+  private pendingMemory: Promise<{ qdrant: boolean; embedder: boolean }> | undefined;
+  private memoryCheckedAt = -Infinity;
 
   constructor(private readonly options: ReadinessOptions, private readonly deps: ReadinessDependencies) {}
 
@@ -96,6 +104,34 @@ export class StartupReadiness {
     }
   }
 
+  private async memoryReady(): Promise<{ qdrant: boolean; embedder: boolean }> {
+    const cached = { qdrant: true, embedder: true };
+    if (!this.options.memoryEnabled) return cached;
+    if (this.now() - this.memoryCheckedAt < (this.options.memoryFreshnessMs ?? 30_000)) return cached;
+    if (!this.pendingMemory) {
+      const probe = Promise.all([
+        Promise.resolve().then(() => this.deps.queryQdrant()).then(() => true, () => false),
+        Promise.resolve().then(() => this.deps.queryEmbedder()).then(() => true, () => false),
+      ]).then(([qdrant, embedder]) => {
+        if (qdrant && embedder) this.memoryCheckedAt = this.now();
+        return { qdrant, embedder };
+      });
+      this.pendingMemory = probe;
+      void probe.finally(() => { if (this.pendingMemory === probe) this.pendingMemory = undefined; });
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        this.pendingMemory,
+        new Promise<{ qdrant: boolean; embedder: boolean }>(resolve => {
+          timer = setTimeout(() => resolve({ qdrant: false, embedder: false }), this.options.memoryTimeoutMs ?? 5_000);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   async check() {
     const { ownership } = this.options;
     const checks: Record<string, CheckState> = {
@@ -112,6 +148,13 @@ export class StartupReadiness {
       if (this.options.nyatDbEnabled) {
         try { this.deps.queryNyatDb(); checks.nyatdb = 'ready'; }
         catch { checks.nyatdb = 'not_ready'; }
+      }
+      const memory = await this.memoryReady();
+      checks.qdrant = !this.options.memoryEnabled ? 'not_required' : memory.qdrant ? 'ready' : 'not_ready';
+      checks.embedder = !this.options.memoryEnabled ? 'not_required' : memory.embedder ? 'ready' : 'not_ready';
+      if (!this.draining) {
+        try { this.deps.queryDist(); checks.dist = 'ready'; }
+        catch { checks.dist = 'not_ready'; }
       }
 
       const pollAge = this.lastPollSuccess === undefined ? Infinity : this.now() - this.lastPollSuccess;

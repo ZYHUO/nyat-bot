@@ -59,7 +59,7 @@ interface Item {
 /** 论文 §四 的 13 项，逐字对应。 */
 const ITEMS: Item[] = [
   { id: 1, name: 'precheck 人-人短路 (0ms)', carrier: 'src/pipeline/timing/precheck.ts', note: '原函数保留' },
-  { id: 3, name: 'defer 不丢消息 (exactly-once)', carrier: 'src/pipeline/timing/defer.ts', note: '三件套保留' },
+  { id: 3, name: 'defer 不丢消息 (exactly-once)', carrier: 'src/meta/defer.ts', note: 'Meta Redis ZSET defer；旧 pipeline defer 已删除' },
   { id: 4, name: 'talk-value 攒批阈值', carrier: 'src/pipeline/timing/talk-value.ts', note: '计算部分保留' },
   { id: 5, name: 'participation budget 硬闸', carrier: 'src/nyatos/budget.ts', note: 'canSpeakActively 复活' },
   { id: 5, name: 'L1 包络(承载流量的边界)', carrier: 'src/nyatos/envelope.ts', note: '新增，enforce 中' },
@@ -68,7 +68,7 @@ const ITEMS: Item[] = [
   { id: 8, name: '字面自复读守卫', carrier: 'src/pipeline/reply/anti-repeat.ts', note: '保留' },
   { id: 9, name: '泄漏守卫(内部记账/占位符/JSON)', carrier: 'src/subagent/host-api.ts', note: '三层刻意不合并' },
   { id: 10, name: '同消息单任务回复一次', carrier: 'src/subagent/host-api.ts', note: 'repliedAnchors' },
-  { id: 11, name: 'WAIT 语义 →  reservation', carrier: 'src/pipeline/timing/defer.ts', note: '复用 defer_resume' },
+  { id: 11, name: 'WAIT 语义 →  reservation', carrier: 'src/meta/defer.ts', note: 'Meta defer 重评（旧 defer_resume 已退役）' },
   { id: 13, name: 'opening typing 心跳', carrier: 'src/pipeline/reply/latency-model.ts', note: '前移' },
 ];
 
@@ -83,12 +83,12 @@ describe('time gate 功能完整性（论文 §四 的 13 项）', () => {
   }
 
   it('STOP（论文标记删除）确实已不在触发路径上', () => {
-    // 论文 §四 #12 说 STOP 删除。实测它的唯一调用方是"发送权限丢失"兜底，
-    // 而那正是不能被 precheck/budget/dup 覆盖的情形——所以这里不断言"已删"，
-    // 断言"它没有被误删"：承载仍在，且调用点仍带权限失败的注释。
-    const src = readFileSync(`${REPO}/src/pipeline/stages/deliver.ts`, 'utf8');
-    expect(src).toContain('transitionToStop');
-    expect(src).toContain('isNoSendPermissionError');
+    // Legacy delivery 已退役；STOP 写入入口也随之删除。旧 Redis 状态仍可按
+    // STOP 读取，但生产路径不能再重新进入该状态。
+    const runtime = readFileSync(`${REPO}/src/pipeline/timing/chat-runtime.ts`, 'utf8');
+    const store = readFileSync(`${REPO}/src/pipeline/timing/state-store.ts`, 'utf8');
+    expect(runtime).not.toContain('transitionToStop');
+    expect(store).not.toMatch(/export\s+async\s+function\s+enterStop/);
   });
 
   it('LLM gate（论文标记删除）的 prompt 仍存在但不再有独立判定调用', () => {

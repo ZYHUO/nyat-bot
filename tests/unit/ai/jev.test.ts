@@ -150,7 +150,7 @@ describe('jev — 门控 / 隐私 / 熔断', () => {
   it('DM(chatId>0)不走外部服务', async () => {
     const spy = stubJev({ answers: { R: { type: 'noul', noul: 0.9 } } });
     vi.stubGlobal('fetch', spy);
-    expect(await callJevNoul({ id: 'R', state: 's', question: 'q', chatId: 6251541967 })).toBeNull();
+    expect(await callJevNoul({ id: 'R', state: 's', question: 'q', chatId: 1000000001 })).toBeNull();
     expect(spy).not.toHaveBeenCalled();
   });
 

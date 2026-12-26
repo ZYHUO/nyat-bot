@@ -36,9 +36,9 @@ describe('feature status manifest', () => {
   });
 
   it('reports required feature gates and does not claim event-driven features have run', () => {
-    const first = report({ MEMORY_CROSS_CONTEXT_ENABLED: true, TURN_ACTOR_ENABLED: true });
+    const first = report({ MEMORY_CROSS_CONTEXT_ENABLED: true, TIMING_GATE_ENABLED: true });
     expect(first.features.find((feature) => feature.id === 'memory-cross-context')?.state).toBe('blocked');
-    expect(first.features.find((feature) => feature.id === 'turn')?.state).toBe('configured');
+    expect(first.features.find((feature) => feature.id === 'timing')?.state).toBe('configured');
     const second = report({ MEMORY_CROSS_CONTEXT_ENABLED: true, MEMORY_VISIBILITY_ENABLED: true });
     expect(second.features.find((feature) => feature.id === 'memory-cross-context')?.state).toBe('configured');
     expect(second.features.find((feature) => feature.id === 'diary')?.state).toBe('disabled');
@@ -57,7 +57,7 @@ describe('feature status manifest', () => {
   it('projects only safe fields even when configuration and runtime metadata contain secrets or chat IDs', () => {
     const secret = 'never-return-this-key';
     const chat = -100987654321;
-    const config = { MONITOR_TOKEN: secret, BOT_TOKEN: secret, MASTER_UID: chat, TURN_ACTOR_ENABLED: true, TURN_ACTOR_CHAT_IDS: [chat] } as unknown as Env;
+    const config = { MONITOR_TOKEN: secret, BOT_TOKEN: secret, MASTER_UID: chat, TIMING_GATE_ENABLED: true } as unknown as Env;
     const contaminated = { ...task(), name: `custom:${chat}`, reason: secret, durableState: secret, lastCompletedAt: chat,
       error: secret, chatId: chat, apiKey: secret,
       schedule: { dailyAt: { hour: 7, minute: 0, chatId: chat } } } as TickTaskObservation;
@@ -70,7 +70,7 @@ describe('feature status manifest', () => {
     expect(data.tasks[0]?.name).toBe('unlisted-task-1');
     expect(data.tasks[0]?.durableState).toBe('unknown');
     expect(data.tasks[0]?.lastCompletedAt).toBeNull();
-    expect(data.features.find((feature) => feature.id === 'turn')?.scope).toBe('restricted');
+    expect(data.features.find((feature) => feature.id === 'timing')?.state).toBe('configured');
   });
 
   it('preserves typed durable state and real completion time without claiming an unknown run succeeded', () => {

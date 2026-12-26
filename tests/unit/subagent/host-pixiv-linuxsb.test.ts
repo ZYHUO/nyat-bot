@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const envBase: Record<string, unknown> = {
-  MASTER_UID: 6251541967,
+  MASTER_UID: 1000000001,
   CODEACT_BANNED_WORDS: [],
   CODEACT_TIMEOUT_MS: 5000,
   CODEACT_WEB_SEARCH_ENABLED: true,

@@ -121,17 +121,17 @@ describe('host sendText replyTo + self-echo', () => {
   // round 1：DM 也兜底（原来 DM 有锚点但省略时不发；现在统一成显式 > 兜底 > 无）。
   // DM 里引用同样帮助定位"你在回我哪一句"——尤其主人在连发多条时。
   it('DM 省略 replyTo → 也用 defaultReplyTo 兜底（统一显式 > 兜底 > 无）', async () => {
-    const host = createHostApi(6251541967, {
+    const host = createHostApi(1000000001, {
       defaultReplyTo: 99,
       onEnd: () => {},
     });
     await host.telegram.sendText('哼，才不告诉你');
-    expect(sendMessage).toHaveBeenCalledWith(6251541967, '哼，才不告诉你', 99, undefined,
+    expect(sendMessage).toHaveBeenCalledWith(1000000001, '哼，才不告诉你', 99, undefined,
       expect.objectContaining({ beforeSend: expect.any(Function), onReceipt: expect.any(Function), markAnswered: false }));
   });
 
   it('DM rejects foreign replyTo ≠ task quote (no group→DM 串台)', async () => {
-    const host = createHostApi(6251541967, {
+    const host = createHostApi(1000000001, {
       defaultReplyTo: 2862,
       onEnd: () => {},
     });
@@ -142,7 +142,7 @@ describe('host sendText replyTo + self-echo', () => {
   });
 
   it('rejects copying a line just sent in another chat', async () => {
-    const group = createHostApi(-1003579270814, {
+    const group = createHostApi(-1001234567890, {
       defaultReplyTo: 392467,
       onEnd: () => {},
     });
@@ -150,7 +150,7 @@ describe('host sendText replyTo + self-echo', () => {
     expect(sendMessage).toHaveBeenCalled();
     sendMessage.mockClear();
 
-    const dm = createHostApi(6251541967, {
+    const dm = createHostApi(1000000001, {
       defaultReplyTo: 2862,
       onEnd: () => {},
     });
@@ -197,5 +197,25 @@ describe('host sendText replyTo + self-echo', () => {
     }
     expect(String(err)).toMatch(/echo_self/);
     expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('S04: 发送前守卫复用 request-scoped 快照（与 prompt 同一版本，不现读 getRecent）', async () => {
+    const { getRecent } = await import('../../../src/pipeline/context/manager.js');
+    const { createRecentSnapshot } = await import('../../../src/subagent/recent-snapshot.js');
+    vi.mocked(getRecent).mockClear();
+    const loader = vi.fn(async () => [
+      { messageId: 1, role: 'assistant', uid: 0, username: '', fullName: 'bot', timestamp: 1, textContent: '快来看这个新发现喵！', isForwarded: false },
+      { messageId: 392289, role: 'user', uid: 2, username: 'u', fullName: 'U', timestamp: 2, textContent: '你好', isForwarded: false },
+    ]);
+    const recentSnapshot = createRecentSnapshot(loader as never, 'test');
+    const host = createHostApi(-1001, {
+      defaultReplyTo: 392289,
+      onEnd: () => {},
+      recentSnapshot,
+    });
+    await expect(host.telegram.sendText('快来看这个新发现喵！', 392289)).rejects.toThrow(/echo_self/);
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(loader).toHaveBeenCalledWith(-1001, 80, undefined);
+    expect(getRecent).not.toHaveBeenCalled();
   });
 });

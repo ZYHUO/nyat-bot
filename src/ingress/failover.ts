@@ -124,8 +124,9 @@ export function startIngressWatchdog(redis: Redis, mode: IngressMode, options: {
           log.error({ lastOkAgeMs: lastOk ? age : null, nextMode }, 'Polling appears stalled — restarting ingress');
           await setIngressMode(redis, nextMode);
           if (nextMode === 'webhook') await redis.set(WEBHOOK_SINCE_KEY, String(Date.now()));
-          // systemd Restart=always will bring us back up in webhook mode.
-          process.exit(0);
+          // Exit with non-zero code so systemd Restart=on-failure OR Restart=always
+          // reliably brings us back up even if a unit template omits Restart=always.
+          process.exit(75);
         }
       } else {
         // webhook mode — periodically retry the preferred polling transport
@@ -142,7 +143,7 @@ export function startIngressWatchdog(redis: Redis, mode: IngressMode, options: {
           log.info('Webhook recovery window elapsed — retrying polling');
           await setIngressMode(redis, 'polling');
           await redis.del(WEBHOOK_SINCE_KEY);
-          process.exit(0);
+          process.exit(75);
         }
       }
     } catch (err) {

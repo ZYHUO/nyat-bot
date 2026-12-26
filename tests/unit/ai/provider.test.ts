@@ -652,6 +652,36 @@ describe('callModel', () => {
     expect(capturedBody.response_format).toBeUndefined();
   });
 
+  it('applies the reasoning token floor to StepFun OpenAI-compatible raw requests', async () => {
+    let body: { max_tokens?: number } | undefined;
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((_url: string, init: RequestInit) => {
+      body = JSON.parse(init.body as string);
+      return Promise.resolve(new Response(JSON.stringify({
+        choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    }));
+    const label: AILabel = {
+      name: 'sfplanfast', endpoint: 'https://api.stepfun.com/step_plan/v1', apiKeys: ['k'],
+      model: 'step-3.5-flash', forceRaw: true, reasoningEffort: 'low',
+    };
+    await callModel(label, [{ role: 'user', content: '判断' }], { maxTokens: 300 });
+    expect(body?.max_tokens).toBe(4000);
+  });
+
+  it('applies the reasoning token floor to StepFun AI SDK requests', async () => {
+    vi.mocked(generateText).mockResolvedValueOnce({
+      text: 'ok', usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+      providerMetadata: undefined, response: undefined,
+    } as Awaited<ReturnType<typeof generateText>>);
+    const label: AILabel = {
+      name: 'sfplan', endpoint: 'https://api.stepfun.com/step_plan/v1', apiKeys: ['k'],
+      model: 'step-5-preview',
+    };
+    await callModel(label, [{ role: 'user', content: '判断' }], { maxTokens: 300 });
+    expect(vi.mocked(generateText).mock.calls.at(-1)?.[0]?.maxTokens).toBe(4000);
+  });
+
   it('classifies StepFun raw HTTP 451 censorship_blocked as content rejection', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
       new Response(

@@ -7,8 +7,10 @@ import { isOneBotMessageRecalled } from '../platform/onebot-notices.js';
 import { holdMetaScopeInput, inspectMetaAttention } from './input-scope.js';
 import { getStartupOwnership, ownsMetaLoop } from '../startup/ownership.js';
 import { pendingIntentEnabled, inspectPendingIntent, hasUnansweredIntentRevision } from './pending-intent.js';
+import { observeHistogram } from '../metrics/registry.js';
 
 const REDIS_KEY = 'xxb:meta:attention';
+const PROCESSING_KEY = 'xxb:meta:attention:processing';
 const MAX = 500;
 /** 丢弃过期 Attention，避免重启后把几小时前的 L0 再回一遍 */
 const MAX_AGE_MS = 30 * 60_000;
@@ -46,11 +48,15 @@ function directCoalesceWindow(): { quietMs: number; maxMs: number } {
   return { quietMs: Math.min(config.META_DIRECT_COALESCE_MS ?? 0, maxMs), maxMs };
 }
 
-/** Atomic claim: LRANGE + DEL in one Lua script (no cross-process gap). */
+/** Atomic claim moves work to a recoverable processing list instead of deleting it. */
 const CLAIM_ALL_LUA = `
 local key = KEYS[1]
+local processing = KEYS[2]
 local items = redis.call('LRANGE', key, 0, -1)
 redis.call('DEL', key)
+if #items > 0 then
+  redis.call('RPUSH', processing, unpack(items))
+end
 return items
 `;
 
@@ -191,6 +197,24 @@ export class AttentionAccumulator {
     return this.local.length;
   }
 
+  /** Restore a previous process's claimed work before taking a new batch. */
+  async recoverProcessing(): Promise<void> {
+    const redis = getRedis();
+    const [processingRaw, readyRaw] = await Promise.all([
+      redis.lrange(PROCESSING_KEY, 0, -1),
+      redis.lrange(REDIS_KEY, 0, -1),
+    ]);
+    const readyIds = new Set(parseItems(readyRaw).map((item) => item.id));
+    const restore = parseItems(processingRaw).filter((item) => !readyIds.has(item.id));
+    if (restore.length > 0) {
+      const pipe = redis.multi();
+      for (const item of restore) pipe.rpush(REDIS_KEY, JSON.stringify(item));
+      pipe.ltrim(REDIS_KEY, 0, MAX - 1);
+      await pipe.exec();
+    }
+    await redis.del(PROCESSING_KEY);
+  }
+
   async peek(topN?: number): Promise<AttentionItem[]> {
     const n = topN ?? env().META_ATTENTION_TOP_N;
     const all = await this.loadAll();
@@ -203,6 +227,12 @@ export class AttentionAccumulator {
    */
   async flush(topN?: number): Promise<AttentionItem[]> {
     const n = topN ?? env().META_ATTENTION_TOP_N;
+    try {
+      await this.recoverProcessing();
+    } catch (err) {
+      logger.warn({ err }, 'Attention processing recovery failed; will retry next tick');
+      return [];
+    }
     const byId = new Map<string, AttentionItem>();
     const now = Date.now();
 
@@ -212,7 +242,7 @@ export class AttentionAccumulator {
 
     try {
       const redis = getRedis();
-      const raw = (await redis.eval(CLAIM_ALL_LUA, 1, REDIS_KEY)) as string[];
+      const raw = (await redis.eval(CLAIM_ALL_LUA, 2, REDIS_KEY, PROCESSING_KEY)) as string[];
       for (const it of parseItems(raw ?? [])) byId.set(it.id, it);
     } catch (err) {
       logger.warn({ err }, 'Attention Redis atomic claim failed — using local only');
@@ -340,12 +370,27 @@ export class AttentionAccumulator {
     ]));
     const passiveLatest = new Map<string, number>();
     const passiveFirst = new Map<string, number>();
+    const passiveCounts = new Map<string, number>();
+    const passiveBounded = !!env().META_PASSIVE_COALESCE_BOUNDED_ENABLED;
+    const passiveMaxMs = env().META_PASSIVE_COALESCE_MAX_MS ?? 4000;
     if (coalesceMs > 0) {
       for (const it of sorted) {
         if (it.chatId > 0 || it.layer === 'L0' || it.layer === 'L1_CALLBACK') continue;
         passiveLatest.set(lane(it), Math.max(passiveLatest.get(lane(it)) ?? 0, it.createdAt));
         passiveFirst.set(lane(it), Math.min(passiveFirst.get(lane(it)) ?? it.createdAt, it.createdAt));
+        passiveCounts.set(lane(it), (passiveCounts.get(lane(it)) ?? 0) + 1);
       }
+    }
+    // Busy lanes earn a longer quiet window, but never more than twice the
+    // configured base. The hard maximum below still bounds a continuous stream.
+    const passiveQuiet = new Map<string, number>();
+    for (const [key, count] of passiveCounts) {
+      const first = passiveFirst.get(key)!;
+      const latest = passiveLatest.get(key)!;
+      const spanMs = Math.max(0, latest - first);
+      const rate = count > 1 ? (spanMs > 0 ? (count - 1) * 1000 / spanMs : Number.POSITIVE_INFINITY) : 0;
+      const busyBoost = rate >= 2 ? Math.min(rate, 4) * 0.25 : 0;
+      passiveQuiet.set(key, Math.min(coalesceMs * 2, Math.round(coalesceMs * (1 + busyBoost))));
     }
     const ready: AttentionItem[] = [];
     const held: AttentionItem[] = [];
@@ -356,8 +401,10 @@ export class AttentionAccumulator {
       // Task callbacks never wait for user typing.
       const deadline = it.layer === 'L1_CALLBACK' ? undefined
         : directDeadlines.get(lane(it)) ?? (it.layer !== 'L0' && passiveLatest.has(lane(it))
-          ? Math.min(passiveLatest.get(lane(it))! + coalesceMs, pendingIntentEnabled()
-            ? passiveFirst.get(lane(it))! + Math.max(coalesceMs, 4000) : Infinity) : undefined);
+          ? Math.min(passiveLatest.get(lane(it))! + (passiveQuiet.get(lane(it)) ?? coalesceMs), passiveBounded
+            ? passiveFirst.get(lane(it))! + passiveMaxMs
+            : pendingIntentEnabled()
+              ? passiveFirst.get(lane(it))! + Math.max(coalesceMs, 4000) : Infinity) : undefined);
       if (deadline !== undefined && deadline > now) {
         held.push(it);
         wakeIn = Math.min(wakeIn, deadline - now);
@@ -366,6 +413,24 @@ export class AttentionAccumulator {
       }
     }
     if (held.length) {
+      const observedLanes = new Set<string>();
+      for (const it of held) {
+        const key = `${lane(it)}:${it.layer === 'L0' ? 'direct' : 'passive'}`;
+        if (observedLanes.has(key)) continue;
+        observedLanes.add(key);
+        const deadline = directDeadlines.get(lane(it))
+          ?? (it.layer !== 'L0' && passiveLatest.has(lane(it))
+            ? Math.min(passiveLatest.get(lane(it))! + (passiveQuiet.get(lane(it)) ?? coalesceMs), passiveBounded
+              ? passiveFirst.get(lane(it))! + passiveMaxMs
+              : pendingIntentEnabled() ? passiveFirst.get(lane(it))! + Math.max(coalesceMs, 4000) : Number.POSITIVE_INFINITY)
+            : undefined);
+        if (deadline !== undefined && Number.isFinite(deadline)) {
+          observeHistogram('attention_coalesce_wait_ms', {
+            surface: it.chatId > 0 ? 'dm' : 'group',
+            kind: it.layer === 'L0' ? 'direct' : 'passive',
+          }, Math.max(0, deadline - now));
+        }
+      }
       logger.info({ held: held.length, coalesceMs, directCoalesceMs: directWindow.quietMs, wakeInMs: wakeIn },
         'Attention coalesce hold (waiting for quiet)');
       scheduleCoalesceWake(wakeIn);
@@ -401,16 +466,35 @@ export class AttentionAccumulator {
       }
     }
 
+    try {
+      await getRedis().del(PROCESSING_KEY);
+    } catch (err) {
+      logger.warn({ err }, 'Attention processing acknowledgement failed; recovery will retry');
+    }
     return picked;
   }
 
   async requeue(items: AttentionItem[]): Promise<void> {
-    for (const it of items) {
-      try {
-        await this.persistPush(it);
-      } catch {
-        this.local.push(it);
+    if (!items.length) return;
+    if (!env().META_BUSY_REQUEUE_BATCH_ENABLED) {
+      for (const it of items) {
+        try {
+          await this.persistPush(it);
+        } catch {
+          this.local.push(it);
+        }
       }
+      return;
+    }
+    try {
+      const pipe = getRedis().multi();
+      for (const it of items) pipe.rpush(REDIS_KEY, JSON.stringify(it));
+      pipe.ltrim(REDIS_KEY, 0, MAX - 1);
+      const result = await pipe.exec();
+      if (!result || result.some(([error]) => error)) throw new Error('attention_requeue_transaction_failed');
+    } catch (err) {
+      logger.warn({ err, n: items.length }, 'Attention batch requeue failed — keeping local');
+      this.local.push(...items);
     }
   }
 

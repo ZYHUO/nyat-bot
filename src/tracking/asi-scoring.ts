@@ -3,8 +3,8 @@
 // Fire-and-forget. Triggered ONLY for finalized replies that received >=1
 // followup (a reply, mention, or explicit reaction). Runs a small internal
 // LLM rubric over {trigger, reply, signal}, combines it with the deterministic
-// behavior signal, persists per-row scores, and maintains a rolling EMA per
-// chat. The rolling uncanny-risk EMA is used to self-tune the humanizer (#4).
+// behavior signal, persists per-row scores, and maintains a rolling ASI +
+// uncanny-risk EMA per chat for quality monitoring.
 // ────────────────────────────────────────
 
 import { callWithFallback } from '../ai/fallback.js';
@@ -20,16 +20,7 @@ export const ASI_SAMPLE_RATE = 1.0; // tunable — fraction of eligible rows to 
 const EMA_ALPHA = 0.3; // tunable — weight of the newest sample in the rolling EMA
 const ASI_KEY_PREFIX = 'xxb:reply:asi:';
 const UNCANNY_KEY_PREFIX = 'xxb:reply:uncanny:';
-const HUMANIZER_OVERRIDE_PREFIX = 'xxb:humanizer:override:';
 const EMA_TTL = 60 * 60 * 24 * 30; // 30 days
-
-// #4 humanizer self-tune thresholds
-const UNCANNY_DECREASE_THRESHOLD = 0.6; // tunable — above this, dial humanizer effects down
-const UNCANNY_RECOVER_THRESHOLD = 0.4; // tunable — below this, nudge back toward defaults
-const TUNE_STEP = 0.02; // tunable — how much each rate moves per scored followup
-
-// Default rates the override recovers toward (must match humanizer defaults).
-const HUMANIZER_DEFAULTS = { typoRate: 0.05, emojiReplyRate: 0.15, thinkingInterjectionRate: 0.1 };
 
 export interface ScoreReplyQualityArgs {
   chatId: number;
@@ -40,7 +31,7 @@ export interface ScoreReplyQualityArgs {
   signal: string;
 }
 
-/** 发送时自评参数(无 rowId —— 不写 reply_outcomes,只滚 EMA + 调人设器)。 */
+/** 发送时自评参数(无 rowId —— 不写 reply_outcomes,只滚 EMA)。 */
 export interface ScoreReplyAtSendArgs {
   chatId: number;
   triggerText: string;
@@ -182,74 +173,8 @@ async function saveEma(key: string, ema: Ema): Promise<void> {
   }
 }
 
-/**
- * #4 — self-tune the per-chat humanizer override based on the rolling
- * uncanny-risk EMA. High uncanny risk → dial down typo/emoji/thinking rates.
- * Low uncanny risk → recover toward defaults. Floored at 0 and capped at the
- * default. No-op when comfortably in the middle band.
- */
-async function adjustHumanizerOverride(chatId: number, uncannyAvg: number): Promise<void> {
-  const shouldDecrease = uncannyAvg >= UNCANNY_DECREASE_THRESHOLD;
-  const shouldRecover = uncannyAvg < UNCANNY_RECOVER_THRESHOLD;
-  if (!shouldDecrease && !shouldRecover) {
-    return; // middle band — leave as-is
-  }
-  const key = HUMANIZER_OVERRIDE_PREFIX + chatId;
-  const redis = getRedis();
-  try {
-    const raw = await redis.get(key);
-    const cur = raw ? (JSON.parse(raw) as Record<string, number>) : {};
-    const get = (k: keyof typeof HUMANIZER_DEFAULTS): number =>
-      typeof cur[k] === 'number' ? cur[k]! : HUMANIZER_DEFAULTS[k];
-
-    let typoRate = get('typoRate');
-    let emojiReplyRate = get('emojiReplyRate');
-    let thinkingInterjectionRate = get('thinkingInterjectionRate');
-
-    if (shouldDecrease) {
-      // dial down, floored at 0
-      typoRate = Math.max(0, typoRate - TUNE_STEP);
-      emojiReplyRate = Math.max(0, emojiReplyRate - TUNE_STEP);
-      thinkingInterjectionRate = Math.max(0, thinkingInterjectionRate - TUNE_STEP);
-    } else {
-      // recover toward defaults, capped at default
-      typoRate = Math.min(HUMANIZER_DEFAULTS.typoRate, typoRate + TUNE_STEP);
-      emojiReplyRate = Math.min(HUMANIZER_DEFAULTS.emojiReplyRate, emojiReplyRate + TUNE_STEP);
-      thinkingInterjectionRate = Math.min(
-        HUMANIZER_DEFAULTS.thinkingInterjectionRate,
-        thinkingInterjectionRate + TUNE_STEP,
-      );
-    }
-
-    const next = {
-      typoRate: round3(typoRate),
-      emojiReplyRate: round3(emojiReplyRate),
-      thinkingInterjectionRate: round3(thinkingInterjectionRate),
-    };
-
-    // If fully recovered to defaults, drop the override entirely (cleanest null state).
-    const atDefaults =
-      next.typoRate === HUMANIZER_DEFAULTS.typoRate &&
-      next.emojiReplyRate === HUMANIZER_DEFAULTS.emojiReplyRate &&
-      next.thinkingInterjectionRate === HUMANIZER_DEFAULTS.thinkingInterjectionRate;
-
-    if (atDefaults) {
-      await redis.del(key);
-    } else {
-      await redis.set(key, JSON.stringify(next), 'EX', EMA_TTL);
-    }
-    logger.debug({ chatId, uncannyAvg, override: atDefaults ? null : next }, 'ASI: humanizer self-tune');
-  } catch (err) {
-    logger.debug({ err, chatId }, 'ASI: adjustHumanizerOverride failed (non-critical)');
-  }
-}
-
-function round3(x: number): number {
-  return Math.round(x * 1000) / 1000;
-}
-
 export async function scoreReplyQuality(args: ScoreReplyQualityArgs): Promise<void> {
-  // 保留兼容:等价于"持久化行分数 + 滚 EMA + 调人设器"。
+  // 保留兼容:等价于"持久化行分数 + 滚 EMA"。
   // 新链路:发送时 scoreReplyAtSend(滚 EMA),followup 到了 persistReplyOutcomeScores(只持久化)。
   const { eff, asi, measured, explicitNegative, repairLoop } = await computeReplyScores(args.chatId, args.triggerText, args.replyText, args.signal);
   await persistRowScores(args.chatId, args.rowId, eff, asi, explicitNegative, repairLoop, measured);
@@ -377,7 +302,7 @@ async function persistRowScores(
   }
 }
 
-/** 滚 per-chat EMA + 自调人设器(每条回复发送时调一次)。 */
+/** 滚 per-chat ASI/uncanny EMA(每条回复发送时调一次)。 */
 async function rollAsiEmas(chatId: number, eff: Rubric, asi: number): Promise<void> {
   const asiKey = ASI_KEY_PREFIX + chatId;
   const uncannyKey = UNCANNY_KEY_PREFIX + chatId;
@@ -387,8 +312,6 @@ async function rollAsiEmas(chatId: number, eff: Rubric, asi: number): Promise<vo
   const nextUncanny = nextEma(prevUncanny, eff.uncanny_risk);
   await saveEma(asiKey, nextAsi);
   await saveEma(uncannyKey, nextUncanny);
-  // #4 — self-tune the humanizer off the rolling uncanny EMA.
-  await adjustHumanizerOverride(chatId, nextUncanny.avg);
 }
 
 /**
@@ -404,7 +327,7 @@ export async function persistReplyOutcomeScores(args: ScoreReplyQualityArgs): Pr
 
 /**
  * 发送时全量自评(L3):每条回复发出后 fire-and-forget 调一次,跑 rubric +
- * 滚 per-chat EMA + 自调人设器。不写 reply_outcomes(那由 followup 阶段补)。
+ * 滚 per-chat EMA。不写 reply_outcomes(那由 followup 阶段补)。
  * signal 用当前已知的行为信号(发送时通常无 followup → 中性)。
  */
 export async function scoreReplyAtSend(args: ScoreReplyAtSendArgs): Promise<void> {

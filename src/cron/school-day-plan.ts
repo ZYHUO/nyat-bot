@@ -9,10 +9,11 @@
 import { getRedis } from '../db/redis.js';
 import { env } from '../env.js';
 import { logger } from '../shared/logger.js';
+import { beijingDateKey } from '../shared/beijing-time.js';
 import { getDaySummary } from '../tracking/school-state.js';
 
 function bjDate(now = new Date()): string {
-  return new Date(now.getTime() + 8 * 3600_000).toISOString().slice(0, 10);
+  return beijingDateKey(now);
 }
 
 export function schoolNarrativeKey(date: string): string {

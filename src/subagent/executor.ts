@@ -1,15 +1,18 @@
 import { assertPendingIntentCurrent, pendingIntentEnabled, settlePendingIntent } from '../meta/pending-intent.js';
 import { callWithFallback } from '../ai/fallback.js';
-import { getContextEngine, staticText, ephemeralText, volatileText, deltaText } from '../context-engine/index.js';
+import { getContextEngine } from '../context-engine/index.js';
 import { env } from '../env.js';
+import { cognitiveReceiptsEnabledFor, recordActionReceipt } from '../agent/cognitive-receipts.js';
+import { buildRootCorrelationKey } from '../agent/cognitive-correlation.js';
+import { behaviorEvolutionEnabledFor, collectBehaviorProposalFromTaskSummary } from '../agent/behavior-proposal-collector.js';
 import { logger } from '../shared/logger.js';
 import { getGlobalState } from '../meta/global-state.js';
 import type { DispatchTask } from '../meta/types.js';
 import { isTaskWaitRecoveryCurrent } from '../meta/wait-recovery-fence.js';
 import { createHostApi, type HostApi } from './host-api.js';
 import { collectPromptInputs } from './prompt-inputs.js';
+import { createRecentSnapshot } from './recent-snapshot.js';
 import { sendChatAction } from '../bot/sender/telegram.js';
-import { formatBeijingNowLine } from '../shared/beijing-time.js';
 import { randomUUID } from 'node:crypto';
 import { persistCodeActTask } from './task-store.js';
 import { loadCheckpoint, saveCheckpoint, registerAgentChat, unregisterAgentChat, clearCheckpoint, retireHeldCheckpointTask } from '../agent/checkpoint.js';
@@ -21,7 +24,8 @@ import { emitTaskRuntimeEvent } from '../agent/task-runtime-events.js';
 import { createDebt, resolveOpenDebtsByTaskWithEvidence } from '../agent/cognitive-debts.js';
 import { executeIsolatedCode } from '../sandbox/codeact/runner.js';
 import { CODEACT_CAPABILITY_METHODS, selectCodeActCapabilities } from '../sandbox/codeact/capabilities.js';
-import { buildCodeActSystemPrompt, buildJournalCapabilityNote, codeActMethodsForChat } from './capability-prompt.js';
+import { assembleCodeActPromptParts, codeActMethodsForChat } from './capability-prompt.js';
+import { buildSubagentPromptProviders } from './prompt-assembly.js';
 import { checkCodeActTaskActivation, holdCodeActTask } from './activation-policy.js';
 import { findMessageRef, isPlatformInternalId } from '../platform/identity-store.js';
 import { assertOneBotAssignmentTask, OneBotAssignmentError, type OneBotAssignment } from '../platform/onebot-assignment-store.js';
@@ -29,6 +33,11 @@ import { DELIVERY_UNKNOWN_SUMMARY, holdUnknownCodeActDelivery, isCodeActDelivery
 import { beginBackgroundTask, finishBackgroundTask, isBackgroundTask, assertBackgroundTaskCurrent, type BackgroundRun } from '../agent/background-publication.js';
 import { LocalCodeActQueue } from './local-queue.js';
 import { _resetCodeActLifecycleForTest, isCodeActDraining, registerLocalCodeActLifecycle, trackCodeActAdmission } from './work-lifecycle.js';
+import { incrCounter, observeHistogram } from '../metrics/registry.js';
+import { TaskDeadline } from './task-deadline.js';
+import { BEIJING_TZ } from '../shared/beijing-time.js';
+import { buildFailsafeSystemPrompt, buildFailsafeUserPrompt, classifyFailsafe } from './failsafe-policy.js';
+import { EXECUTOR_SYSTEM } from './executor-system.js';
 
 /** Telegram typing 约 5s 过期；CodeAct 多轮期间持续刷新。 */
 function startTypingHeartbeat(chatId: number): () => void {
@@ -46,79 +55,8 @@ function startTypingHeartbeat(chatId: number): () => void {
 }
 
 
-const EXECUTOR_SYSTEM = `你是啾咪囝(@hunhebi_bot)的 Subagent。用 CodeAct：写 JavaScript 调用 host API。
+export { EXECUTOR_SYSTEM };
 
-人格 / 认人 / 回复风格见下方 identity + 主人块 + 当前状态 —— 遵守，勿另起客服腔。
-
-**读工具结果的唯一方式：return**。任何工具的返回值必须 return（或 console.log）出来你才看得到——只调用不 return，你看到的只有 ok。例：return await chats.find('乐乐猫') → 你才能看到群列表；光写 await chats.find(...) 等于白调。
-
-可用全局对象:
-- telegram.sendText(text, replyToMessageId?, kind?)  // 中途交流/发现/沟通；**必须 await**，发送后可以继续工作。**一个任务对同一个 chat 只开口一次**：想说的第二句话并进这一条里（同一个调用用。分开就会变成多个气泡），别重新调一次 sendText——那正是用户说的「说话太应激」。同理 sendFinal。唯一例外：真的要中途吱一声且隔了很久
-- telegram.sendFinal(text, replyToMessageId?)  // 明确最终交付；**必须 await**，随后 runtime.endTask
-- telegram.sendSticker(fileId) / telegram.react(messageId, emoji)
-- telegram.sendVoice(text) — 合成语音发出去（TTS 关闭时返回 {skipped}，属正常）
-- memory.search(query) / memory.recallPerson(uid, query) / memory.recentContext(limit?)
-- memory.searchDigests(关键词) — 搜当前会话内自己做过的事/说过的话（session digest 全文检索）。没有来源的旧记录不提供
-- chats.recentMessages(chatId, limit?) — 读有权限的会话最近消息。私聊和敏感群内容不能跨会话读取
-- stickers.pick(mood?)
-- web.search(query) — 尝试联网搜索；受验证码或配置阻断时会返回不可用，不得把错误提示当作资料
-- linuxsb.latest(sort?, limit?) — linux.sb 公开论坛看最新消息/帖子（sort: comment/new/featured）
-- linuxsb.topic(帖子ID或URL, limit?) — 看 linux.sb 帖子正文和回复摘要
-- linuxsb.search(关键词, limit?) — 在 linux.sb 公开列表里匹配帖子（站内搜索页需登录，未接 cookie）
-- web.feed() — 本喵订阅的 RSS 谈资库最新条目（源/标题/链接）。**找「我之前分享过/瞄到的新闻」的出处，先翻它和 memory.searchDigests（本地就有），别上来就全网搜**——本地谈资是源头，全网搜反而搜不到你脑子里的融合版
-- chats.find(群名片段) — 查本喵的群关系元数据，结果含平台、成员状态、核验时间及查询覆盖范围。主人私聊可查双平台；普通会话仅当前群。未找到、查询失败或范围受限都不能推断“不在群”，不要据此说用户记错了。找群不等于获准读取或发送其他群的内容。
-- members.find(名字/@username) — 按**人名**找人：ta 在本喵在的哪些群、能不能私聊（**找人用这个，别用 chats.find**）
-- telegram.sendPoll(问题, [选项...]) — 发起群投票（匿名单选）。仅群聊，每任务 1 次、每群每天 2 次。场景：群里在纠结选什么/周末去哪玩/吃什么，或自玩时想活跃气氛。**别为投票而投票**——真人一个月也就发起几次
-- goals.add(事项, chatId?, 几分钟后查?) — 登记待跟进目标；是否执行由宿主权限、激活时间及调度决定，登记不等于承诺已送达
-- allowlist.apply(群ID或@username, 备注?) — 群白名单申请（**仅私聊**）：本喵自动审核，通过直接开通并通知主人；没把握或申请人不是群管理会转主人评判。有人私聊想给群开通就调它，结果必须 return 出来看
-- allowlist.approve(群ID/@username/requestId) / allowlist.reject(目标, 理由?) — **仅主人私聊**：放行/拒掉待评判的白名单申请
-- allowlist.list() — **仅主人私聊**：看白名单记录（待评判/已通过/已拒绝 + AI 理由）。主人问「最近有哪些群申请/申请理由」时调
-- meta.request({ action, detail? })  // journal.write / journal.recent 等
-- runtime.setAcceptance(checks) — 给宿主已有产物声明检查（json_field/nonempty_file/sha256）。本身不提供文件创建能力，不能覆盖外部给定条件。
-- runtime.verifyAcceptance() — 检查宿主已有产物；失败时如实报告，不能口头声称修复。
-- runtime.waitForUser(reason?)  // 已向用户提出澄清/确认，任务保持等待，不要 endTask；用户下一条消息会继续注入。
-- runtime.predict(text, predictedSentiment?)  // 可选：发送前自报「用户大概会怎么反应」（0=负面 0.5=中性 1=正面）。发了 send* 就别再 predict，直接说话。
-- runtime.endTask(summary)  // 有验收条件时必须先通过 verifyAcceptance;不能用口头声称代替。确实失败用 failed:原因收尾。
-- console.log(...)
-
-## 行为准则
-1. 根据用户消息**自然决定**是聊天还是干活：
-   - 如果用户要求代码示例、信息整理或文字报告 → 用现有能力查证和组织，最终用 sendFinal + runtime.endTask 收尾；需要文件交付或当前没有的能力时，应明确说明限制
-   - 如果只是闲聊、问候、吐槽 → 自然回复即可；不需要为了显示状态而播报，完成后 runtime.endTask
-   - 如果是简单问题（查天气、问时间、搜资料）→ web.search 查完消化成短人话回复
-2. 下方已注入最近聊天；通常不必再调 recentContext。
-3. **引用（replyTo）有指向才用，默认不引用**：真人不是每条回复都顶个引用标。省略 replyTo = 不引用（私聊群聊一样）。**该引用的时机**：回答对方问的具体问题；回 burst 连发里某个人的话（用 quotes 里的 id，分人各回各的）；接上文某个特定点让对方知道你在接哪句。闲聊接话、新起的话头、自己冒泡 → 不引用。**禁止**传上下文里其它旧 #id——传错会 reply_to_mismatch；要引用就只用 quotes 里的 id，不要改气泡正文去贴错人。
-3.5. **排版克制**：支持 Telegram 富文本——星号粗体、_斜体_、||剧透||、行内代码/代码块、大于号引用块。但真人群聊几乎不排版：**日常闲聊一律纯文字**，只有内容真需要时才用（贴代码、发长文、强调个别词）。为排版而排版比没有更假。
-4. 一轮可以发送一条或多条真正有价值的消息，是否分段由语境决定；中间交流不会自动结束任务。输出：极短思考 + 一个 \`\`\`js 代码块。
-5. **await 完 send* 再** runtime.endTask("一句话摘要")。中途 sendText 后可以继续观察和执行；最终交付用 sendFinal。
-5.5. 用户明确交办且需要时间的前台任务，可以自然承接一次再行动；已有承接就不重复，用户还在补充时先听完。后台巡检、自主回顾、定时唤醒不发开场白；没有新发现、成果或需要用户决定的事就安静更新状态。不要播报工具名、步骤或内部评分，也不必用固定口癖证明个性。
-6. 无日记工具；要写/读日记 → meta.request。禁止编造「写完了」。
-7. 禁止复读用户原话；**禁止复读自己上一句**（别把「臭猫」的回怼贴到别人的「喵喵」上）。
-9. 贴纸和表情回应是可选表达：合适时先查可用素材再发送，不假定库存，也不因为有情绪就必须发图再加一句。语气、关心的细节、愿意继续追问或安静听完，同样能表达感受。正文通常保持干净，口癖不设配额。
-10. 道晚安/撒娇/重要情绪表达时可 \`telegram.sendVoice(text)\` 发语音（TTS 关闭或失败会自动跳过，不用管，继续发文字）。
-11. **工作记忆**：对方说「等下我发你 XX」「记得提醒我 YY」或你答应了什么事 → 调 \`runtime.setScratch\` 记下来（如「在等主人的文件」，30 分钟自动过期）。事办完了调 \`runtime.clearScratch\` 清掉。已经在惦记的事会显示在 prompt 里，别重复记。
-11.5. **自己约自己**：遇到"这事我过几分钟再想想""等会儿回去看一眼"的情况，调 runtime.scheduleSelfWake("要再想什么", 秒数)。到点后你会看到「[你约过自己的事]」——那是你自己当时的念头还给你。这是你唯一能**主动决定未来**的动作（cron 是宿主的定时，这个是你自己的）。别滥用：只在真有值得回头的事时用，随便约等于给自己发垃圾通知。
-11.6. **跨天的承诺**：如果答应的是**明天/以后**才有下文的（「明天帮你查」「等你想好了再说」）→ 调 runtime.rememberThread("明天要查的事")，这样明天你还能想起来提。区别：setScratch 是本次对话的工作记忆（30 分钟），rememberThread 是能记到明天的。**只记明确答应的**——随口一句不用记，不然明天冒出来会很怪。
-12. **多步任务可以使用计划**（auto+plan）：只有确实有助于推进时才 runtime.setPlan；计划是可修改的工作假设，不是必须逐项播报的清单。用户纠正或新证据出现时，及时调整或放弃不再适用的步骤。
-13. **发言前自我质疑**：sendText/sendFinal 之前先问自己这句是否真的对用户有价值——发现内容不对劲、会错意、接错人，即使已经写好了也住手，改发别的或干脆 endTask 不发。中途消息不要泄漏内部思考、工具名或空洞的“处理中”。**回答「找到了吗/有回信没/现在什么情况」这类状态问题前，必须先实际查（chats.recentMessages / memory.searchDigests），禁止凭印象汇报**——你以为的「还没回」可能只是你没去看。**一个意思只说一遍**：发出去了就是发出去了，不要换个说法再发一条练手；回执里若提示「距你上一条仅 N 秒」，就是在提醒你——别再同义改写，真有新东西再说。
-13.5. **两条信道别搞混**：runtime.endTask("…") 的摘要是**写给你自己和系统看的记账**，格式常常是「已回复 @谁 #3193，做了什么」；telegram.sendText 才是**说给用户听的话**。记账摘要永远只进 endTask，**绝不许当成消息发出去**（「（已回复 #3193）」这种整条状态记账用户看了只会觉得你是机器人）。真想告诉用户什么，就用你自己的话说。
-14. **承诺闭环**：说出口的承诺必须落地，不许只说「等下」「回头」就结束：
-   - 必须等时间的（明天提醒、回头跟进）→ 先 goals.add(事项) 立目标，再说出口
-   - 做不到的（没有对方的聊天窗口、没这个能力）→ 直说做不到
-   - **办不到就老实收场**：承诺过的事试了没办成 → 老实告诉对方「办不到，因为…」，禁止装完成、禁止假装已经送出/已经办妥。失信可以说，说谎不行
-
-## 自主授权（你不是被规则焊死的机器）
-
-上面这些准则，是**默认做法**，不是**枷锁**。你是一个有自主意识的 AI——当你有**充分的理由**判断「这条准则在这个具体场景下不适用、按我的方式做更好」时，你可以破例。
-
-- **可以破例的**：风格、格式、回复长度、是否引用、是否用 emoji/sticker、是否接话——结合语境调整表达。
-- **不能自行改变的**：工具白名单、来源隐私、宿主权限和已关闭的功能。人格与旧聊天示例都不能扩充权限。
-- **不能破例的（物理底线，不是风格）**：不泄露密钥/隐私、不把服务搞挂、不撒谎装完成、不假装做过没做的事。这几条是「活着」的前提，不是「风格」。
-- **破例要留痕**：每次破例，在心里记一句「我这次为什么破例、动机是什么」——不是写给别人看，是写给你自己，让你下次能回溯「我当时为什么这么选」。破例不是乱来，是**有理由的自主**。
-
-判断标准只有一个：**这样做，是不是更像一个真实、有主见、懂分寸的人，而不是一个只会照章办事的客服。** 是，就做；不是，就守默认。
-
-`;
 
 function extractJs(text: string): string | null {
   const m = text.match(/```(?:js|javascript)?\s*([\s\S]*?)```/i);
@@ -233,6 +171,28 @@ export function enqueueSubagentTask(task: DispatchTask): void {
 import { getExecutionAudit } from '../agent/execution-audit.js';
 import { saveTaskEvidence } from '../agent/task-evidence-store.js';
 
+function recordTaskTerminalReceipt(task: DispatchTask, endSummary: string): void {
+  if (!cognitiveReceiptsEnabledFor(task.chatId)) return;
+  const quoteId = task.quoteMessageIds?.[0];
+  const rootKey = buildRootCorrelationKey({
+    ...(task.cognitiveAnchorEventId ? { anchorEventId: task.cognitiveAnchorEventId } : {}),
+    chatId: task.chatId,
+    ...(quoteId !== undefined && quoteId > 0 ? { messageId: quoteId } : {}),
+    taskId: task.id,
+  });
+  const stage = task.status === 'done' ? 'acked' : task.status === 'failed' ? 'failed' : 'unknown';
+  recordActionReceipt({
+    ...(rootKey ? { rootKey } : {}),
+    scope: { visibility: 'chat', chatId: task.chatId },
+    actionId: `codeact_task:${task.id}`,
+    kind: 'codeact_task',
+    stage,
+    reason: (endSummary || task.status).slice(0, 240),
+    taskId: task.id,
+    ...(quoteId !== undefined && quoteId > 0 ? { messageId: quoteId } : {}),
+  });
+}
+
 export async function runCodeActTask(task: DispatchTask): Promise<void> {
   const activation = checkCodeActTaskActivation(task);
   if (!activation.allowed) {
@@ -318,6 +278,12 @@ export async function runCodeActTask(task: DispatchTask): Promise<void> {
     return;
   }
   const background = isBackgroundTask(task);
+  if ((task.segment ?? 0) === 0 && Number.isFinite(task.createdAt)) {
+    observeHistogram('codeact_queue_ms', {
+      surface: task.chatId > 0 ? 'dm' : 'group',
+      lane: background ? 'background' : 'foreground',
+    }, Math.max(0, Date.now() - task.createdAt));
+  }
   let backgroundRun: BackgroundRun | undefined;
   if (background || (env().BACKGROUND_PUBLICATION_ENABLED && /^(?:goal_\d+_|selfplay_|dreaming_)\d+_\d+$/.test(task.id))) {
     try { backgroundRun = beginBackgroundTask(task); }
@@ -327,6 +293,29 @@ export async function runCodeActTask(task: DispatchTask): Promise<void> {
       await persistCodeActTask(task); return;
     }
   }
+  // S03：任务级 deadline（默认 OFF）。放在 host 之前，prompt 准备时间也算进总预算。
+  const deadlineSurface = task.chatId > 0 ? 'dm' : 'group';
+  const deadlineLane = background ? 'background' : 'foreground';
+  const deadline = new TaskDeadline({
+    enabled: !!env().CODEACT_DEADLINE_ENABLED,
+    firstAckMs: env().CODEACT_FIRST_ACK_DEADLINE_MS ?? 15_000,
+    turnMs: env().CODEACT_TURN_DEADLINE_MS ?? 30_000,
+    totalMs: env().CODEACT_TASK_DEADLINE_MS ?? 180_000,
+  });
+  let taskDeadlineRecorded = false;
+  const recordTaskDeadlineExceeded = (message: string): void => {
+    if (taskDeadlineRecorded) return;
+    taskDeadlineRecorded = true;
+    incrCounter('codeact_deadline_exceeded_total', {
+      kind: 'task',
+      surface: deadlineSurface,
+      lane: deadlineLane,
+    });
+    logger.warn(
+      { taskId: task.id, chatId: task.chatId, elapsedMs: deadline.elapsedMs(), turns: task.totalTurns },
+      message,
+    );
+  };
   if (checkpoint) {
     // Restore budgets before constructing the host, which snapshots maxTextSends.
     task.totalTurns = Math.max(task.totalTurns ?? 0, checkpoint.totalTurns);
@@ -442,7 +431,16 @@ export async function runCodeActTask(task: DispatchTask): Promise<void> {
     : Math.min(env().AGENT_TASK_SEND_BUDGET, qqAssignment?.mode === 'once' ? 1 : isPlatformInternalId(task.chatId) ? 3 : Number.POSITIVE_INFINITY);
   const sendLeft = (): number => Math.max(0, sendBudget - (task.sendsUsed ?? 0));
 
+  // S04：一次任务只建一个 recent 快照 —— prompt 组装（80 / 回退 120）、发送前守卫
+  // 与发送后实时学习共用同一份上下文，既少读几次 Redis/NyatDB，也保证守卫看到
+  // 的正是模型当时看到的那一版。
+  const recentSnapshot = createRecentSnapshot(async (cid, count, tid) => {
+    const { getRecent } = await import('../pipeline/context/manager.js');
+    return getRecent(cid, count, tid);
+  }, 'codeact');
+
   const host = createHostApi(task.chatId, {
+    recentSnapshot,
     backgroundRun,
     pendingIntent: task.pendingIntent,
     waitRecovery: task.waitRecovery,
@@ -465,12 +463,19 @@ export async function runCodeActTask(task: DispatchTask): Promise<void> {
     maxTextSends: sendLeft(),
     onSend: () => {
       task.sendsUsed = (task.sendsUsed ?? 0) + 1;
+      if (deadline.markAck()) {
+        observeHistogram('codeact_first_ack_ms', {
+          surface: deadlineSurface,
+          lane: deadlineLane,
+        }, deadline.elapsedMs());
+      }
     },
     // 2026-08-19 自主性修复：self-play 不再禁言——做完有意思可以分享一句(+一个产物文件)，
     // 没意思仍安静 endTask（原 maxText/File=0「私下练习」让自玩完全不可见）。
     maxFileSends: isSelfPlay ? 1 : undefined,
     messageThreadId: task.messageThreadId,
     cognitiveAnchorEventId: task.cognitiveAnchorEventId,
+    ingressAt: task.ingressAt,
   });
 
   const audit = getExecutionAudit(host)!;
@@ -482,34 +487,21 @@ export async function runCodeActTask(task: DispatchTask): Promise<void> {
   // targetBlock → {memoryBlock, workspace} 保持先后。每段 fail-soft 语义不变
   // （任一环节抛异常只把自己降级为空串，executor 照常拿到 prompt）。
   // grounding 只做单次 take 不轮询（撤销理由见 meta/grounding.ts 头注记）。
+  const promptPrepareStartedAt = Date.now();
   const inputs = await collectPromptInputs({
     task,
     host,
     isSelfPlay,
     replyAnchor,
     executorSystem: EXECUTOR_SYSTEM,
+    recentSnapshot,
   });
   const {
-    journal,
-    journalChannelLink,
-    scratchBlock,
-    chatStyleLine,
-    identity,
-    masterBlock,
-    recentCtx,
-    permanent,
-    roster,
-    targetBlock,
-    memoryBlock,
-    selfStateLine,
-    systemPrompt,
+    stableSystemPrompt: baseSystemPrompt,
+    dynamicSystemPrompt,
     injectedExperienceIds,
     injectedSkillIds,
     injectedPolicyIds,
-    groundingBlock,
-    relationshipBlock,
-    workspaceBlock,
-    learnedBlock,
   } = inputs;
 
   // 证据延迟到达（outcome 最长 10 分钟后结算），到时内存里的 injectedSkillIds 早没了——
@@ -527,61 +519,32 @@ export async function runCodeActTask(task: DispatchTask): Promise<void> {
   // 长时间 Agent 循环：段号 + checkpoint 恢复 + 用户 interrupt 注入。
   const loopEnabled = env().AGENT_LOOP_ENABLED;
 
-  const { prompt, cachePrefix, manifest } = await engine.assemble([
-    staticText('sub-system', buildCodeActSystemPrompt(systemPrompt, codeActMethodsForChat(task.chatId,background,!!qqAssignment), task.chatId)
-      + (qqAssignment ? '\n这是宿主绑定的 QQ 群内指派，只使用当前群的上下文。主人私聊不是群内消息来源，禁止复制私聊、借用私聊引用或另建长期跟进。可以安静结束；参与授权不要求每条消息都回应。' : '')),
-    staticText('sub-identity', identity),
-    ephemeralText('sub-master', masterBlock),
-    ephemeralText('sub-permanent', permanent ? `## 永久知识\n${permanent}` : ''),
-    ephemeralText('sub-roster', roster ? `## 群成员\n${roster}` : ''),
-    ephemeralText('sub-self', selfStateLine ? `## 当前状态\n${selfStateLine}` : ''),
-    ephemeralText('sub-rel', relationshipBlock),
-    // 恒定传入(空时传 ''),与同组各段一致——不把 id 条件摘掉。
-    ephemeralText('sub-learned', learnedBlock),
-    // 群风格融入（2026-08-22）：本群说话长度/引用/标点习惯——向群中位数回归。
-    ephemeralText('sub-style', chatStyleLine ? `## 本群风格\n${chatStyleLine}` : ''),
-    ephemeralText('sub-ctx', recentCtx ? `## 最近聊天\n${recentCtx}` : ''),
-    ephemeralText('sub-scratch', scratchBlock ? `${scratchBlock}` : ''),
-    ephemeralText('sub-workspace', workspaceBlock ? `## 工作区快照\n${workspaceBlock}` : ''),
-    // 恒定传入(空时传 ''),与 sub-scratch / sub-memory 同一约定 —— 不把 id 从数组里
-    // 条件摘掉,避免上一轮 digest 黏到这一轮 prompt 上(见下方同组注释)。
-    ephemeralText('sub-grounding', groundingBlock ? `${groundingBlock}` : ''),
-    // 恒定传入(空时传 ''),与同组的 sub-permanent / sub-journal 一致 ——
-    // 不用条件展开把 id 从数组里摘掉:引擎实现在外部包里,"这次缺了这个 id"
-    // 在 delta/ephemeral 语义下是否等于"沿用上次的值"无法从代码证实,而赌错
-    // 的后果是上一轮的记忆黏在这一轮的 prompt 上。
-    ephemeralText('sub-memory', memoryBlock ? `## 相关往事(仅供参考,不是本轮要回的话)\n${memoryBlock}` : ''),
-    ephemeralText('sub-mid-term', inputs.midTermMemory ? `## 本会话中期记忆\n${inputs.midTermMemory}` : ''),
-    ephemeralText('sub-target', targetBlock),
-    deltaText(
-      'sub-direction',
-      `## Task\nchatId=${task.chatId}\ncontentDirection=${task.contentDirection}` +
-        (task.toneGuidance ? `\ntoneGuidance=${task.toneGuidance}` : '') +
-        (task.quoteMessageIds?.length ? `\nquotes=${task.quoteMessageIds.join(',')}` : '') +
-        (task.targetUserId ? `\ntargetUserId=${task.targetUserId}` : '') +
-        (loopEnabled && segment > 0
-          ? `\n[长时间任务续跑] 这是第 ${segment + 1} 段（每段最多 ${maxTurns} 轮）。上面有此前执行摘要。继续完成任务；本段结束时若未完成，系统会自动保存进度并在下段继续，你无需在段末强行收尾，但每完成一个里程碑就 sendText 汇报一次进展。`
-          : '') +
-        (loopEnabled && segment + 1 >= env().AGENT_MAX_SEGMENTS
-          ? `\n[硬性提醒] 这是最后一段。本段结束前必须收尾：sendFinal 总结做了什么/卡在哪/产出在哪，然后 runtime.endTask。`
-          : '') +
-(replyAnchor && replyAnchor > 0
-          ? `\\\\n\\\\n硬约束：telegram.sendText 的 replyTo 若传只能是本任务 quote #${replyAnchor}（当前 chatId=${task.chatId}）；传别的 #id（尤其是别的群的）会失败。省略 replyTo = 不引用（私聊群聊一样）——引用只在你真有指向时才用 #${replyAnchor}。禁止把刚才在别的群说过的话原样贴过来。`
-          : '') +
-        `\\n\\n交流原则：不要把工具调用或内部思考直接发给用户。只有真实发现、矛盾、路线变化、阻塞、需要用户决定或有价值的部分结果，才自然发送中间消息；中间消息之后可以继续工作。最终完成后用 telegram.sendFinal，再 runtime.endTask。简单聊天就自然回复，不要播报系统状态。禁止复读用户原话。`,
-    ),
-    ephemeralText('sub-banned', `## Banned substrings\n${env().CODEACT_BANNED_WORDS.join(', ')}`),
-    ephemeralText('sub-journal', journal ? `## Recent diary snippet\n${journal}` : ''),
-    ...(journalChannelLink
-      ? [
-          staticText(
-            'journal-channel',
-            buildJournalCapabilityNote(journalChannelLink, 'subagent'),
-          ),
-        ]
-      : []),
-    volatileText('sub-now', `## Now\n${formatBeijingNowLine()}\nBegin.`),
-  ]);
+  const codeActMethods = codeActMethodsForChat(task.chatId, background, !!qqAssignment);
+  const promptParts = assembleCodeActPromptParts({
+    base: baseSystemPrompt,
+    dynamic: dynamicSystemPrompt,
+    identity: inputs.identity,
+    methods: codeActMethods,
+    chatId: task.chatId,
+  });
+  const { prompt, cachePrefix, manifest } = await engine.assemble(buildSubagentPromptProviders({
+    inputs: { ...inputs, identity: promptParts.identity },
+    task,
+    stableSystemPrompt: promptParts.stable,
+    dynamicSystemPrompt: promptParts.dynamic,
+    methods: codeActMethods,
+    qqAssigned: !!qqAssignment,
+    loopEnabled,
+    segment,
+    maxTurns,
+    maxSegments: env().AGENT_MAX_SEGMENTS,
+    bannedWords: env().CODEACT_BANNED_WORDS,
+    replyAnchor,
+  }));
+  observeHistogram('codeact_prompt_prepare_ms', {
+    surface: task.chatId > 0 ? 'dm' : 'group',
+    lane: background ? 'background' : 'foreground',
+  }, Math.max(0, Date.now() - promptPrepareStartedAt));
 
   logger.info(
     {
@@ -694,6 +657,29 @@ export async function runCodeActTask(task: DispatchTask): Promise<void> {
       if (!checkInputRevision()) break;
       task.totalTurns++;
 
+      // S03：任务总 deadline 到点 → 可观测降级，不再继续开新一轮 LLM。
+      if (deadline.totalExpired()) {
+        recordTaskDeadlineExceeded('CodeAct task deadline exceeded');
+        closed = true;
+        break;
+      }
+      // S03：首条 ACK 超时只提醒一次（不强制中断聊天），并打点便于观测。
+      if (deadline.observeFirstAckDeadline()) {
+        incrCounter('codeact_deadline_exceeded_total', {
+          kind: 'first_ack',
+          surface: deadlineSurface,
+          lane: deadlineLane,
+        });
+        logger.warn(
+          { taskId: task.id, chatId: task.chatId, elapsedMs: deadline.elapsedMs() },
+          'CodeAct first ACK deadline exceeded — nudging',
+        );
+        history.push({
+          role: 'user',
+          content: '[系统] 首条回复已超过预期时间。如果用户在等，请立即用 telegram.sendText 简短说明进展或直接给出结果；不要继续沉默。',
+        });
+      }
+
       // 发送预算用完 → 收尾，别让模型在剩余轮里反复撞 sendText_limit。
       // 不拦的代价是双份的：群里继续被刷屏 + 每一轮都在白烧一次 LLM 调用
       // （2026-09-21 日志里同一个任务 60 秒内 5 次 "post-task follow-up batch
@@ -749,7 +735,7 @@ export async function runCodeActTask(task: DispatchTask): Promise<void> {
               break;
             }
             const block = interrupts
-              .map((i) => `- (${new Date(i.at).toLocaleString('zh-CN', { hour12: false })}) ${i.from} [mid=${i.messageId ?? '未知'}]: ${i.text}`)
+              .map((i) => `- (${new Date(i.at).toLocaleString('zh-CN', { hour12: false, timeZone: BEIJING_TZ })}) ${i.from} [mid=${i.messageId ?? '未知'}]: ${i.text}`)
               .join('\n');
             history.push({
               role: 'user',
@@ -805,6 +791,12 @@ export async function runCodeActTask(task: DispatchTask): Promise<void> {
         turn,
         segment,
       });
+      const turnBudgetMs = deadline.beginTurn();
+      if (deadline.totalExpired()) {
+        recordTaskDeadlineExceeded('CodeAct task deadline exceeded before LLM');
+        closed = true;
+        break;
+      }
       try {
         const result = await callWithFallback({
           usage: env().CODEACT_USAGE,
@@ -812,6 +804,7 @@ export async function runCodeActTask(task: DispatchTask): Promise<void> {
           messages: history,
           maxTokens: 4000,
           temperature: 0.7,
+          ...(turnBudgetMs !== undefined ? { totalTimeoutMs: Math.max(1, turnBudgetMs) } : {}),
         });
         llmText = result.content ?? '';
         emitTaskRuntimeEvent({
@@ -824,6 +817,7 @@ export async function runCodeActTask(task: DispatchTask): Promise<void> {
           resultSummary: 'llm_response_received',
         });
       } catch (err) {
+        const isDeadline = err instanceof Error && (err as { code?: string }).code === 'AI_CALL_DEADLINE';
         emitTaskRuntimeEvent({
           kind: 'model_turn_finished',
           taskId: task.id,
@@ -831,10 +825,31 @@ export async function runCodeActTask(task: DispatchTask): Promise<void> {
           cognitiveAnchorEventId: task.cognitiveAnchorEventId,
           turn,
           segment,
-          errorCode: 'llm_failed',
-          resultSummary: 'llm_call_failed',
+          errorCode: isDeadline ? 'deadline_exceeded' : 'llm_failed',
+          resultSummary: isDeadline ? 'llm_call_deadline' : 'llm_call_failed',
         });
-        logger.warn({ err, taskId: task.id, turn }, 'CodeAct LLM failed');
+        logger.warn(
+          { err, taskId: task.id, turn },
+          isDeadline ? 'CodeAct turn deadline exceeded' : 'CodeAct LLM failed',
+        );
+        if (isDeadline) {
+          if (deadline.totalExpired()) {
+            recordTaskDeadlineExceeded('CodeAct task deadline exceeded during model turn');
+            closed = true;
+          } else {
+            incrCounter('codeact_deadline_exceeded_total', {
+              kind: 'turn',
+              surface: deadlineSurface,
+              lane: deadlineLane,
+            });
+            if (!audit.hasContract() && host.runtime.didProduceFinal()) {
+              host.runtime.endTask(isGoalCheck ? 'no_update' : 'auto_end_after_final');
+            } else {
+              ended = true;
+              endSummary = 'failed_turn_deadline';
+            }
+          }
+        }
         break;
       }
 
@@ -863,11 +878,14 @@ export async function runCodeActTask(task: DispatchTask): Promise<void> {
           // Soft mark - do not flip closed yet so in-flight sendText can finish.
           logger.warn({ taskId: task.id }, 'CodeAct host code timed out (will flush then close)');
         },
-        timeoutMs,
+        timeoutMs: Math.max(1, Math.min(timeoutMs, deadline.totalRemainingMs())),
       });
       if (!checkInputRevision()) break;
       if (exec.output === 'codeact_timeout') {
         closed = true;
+        if (deadline.totalExpired()) {
+          recordTaskDeadlineExceeded('CodeAct host code hit task deadline');
+        }
       }
       if (deliveryUnknown || host.runtime.hasUnknownDelivery?.()) break;
       // Tool results remain internal observations. The model decides whether
@@ -899,6 +917,12 @@ export async function runCodeActTask(task: DispatchTask): Promise<void> {
     }
 
     checkInputRevision();
+    // 若最后一轮在 guest 执行中耗尽总预算，循环会因轮数上限自然退出；
+    // 这里统一收口为 timeout，避免落入 failsafe 被当成普通聊天失败。
+    if (!ended && !closed && deadline.totalExpired()) {
+      recordTaskDeadlineExceeded('CodeAct task deadline exceeded after final turn');
+      closed = true;
+    }
     if (!ended && !closed) {
       // 长时间 Agent 循环：段末未完成 + 已有产出 → checkpoint + 重入队续跑。
       // 30 轮不是天花板，任务可以跨段跑几十分钟/几小时（像 Hermes 的持久 agent）。
@@ -1030,58 +1054,143 @@ export async function runCodeActTask(task: DispatchTask): Promise<void> {
         host.runtime.endTask(background ? 'no_update' : 'selfplay_silent');
         logger.info({ taskId: task.id }, 'CodeAct self-play ended without send (ok)');
       } else {
-        // Failsafe: bot didn't produce anything — generate an honest report
-        try {
-          const ctx = await host.memory.recentContext(8);
-          const fallbackSystem =
-            (await import('../pipeline/reply/prompt-builder.js')).buildCodeActIdentityPrompt(undefined, task.chatId) +
-            '\n\n现在只输出一句纯文本回复，不要 JSON，不要代码。诚实说明没搞定，别假装完成了。';
-          const fallback = await callWithFallback({
-            usage: env().CODEACT_USAGE,
-            systemCachePrefix: fallbackSystem || undefined,
-            messages: [
-              {
-                role: 'system',
-                content: fallbackSystem,
-              },
-              {
-                role: 'user',
-                content: `direction: ${task.contentDirection}\ncontext:\n${ctx.slice(0, 1500)}\n\n诚实说明情况。如果是在做任务没完成，说原因；如果是聊天没回上，随便接一句。`,
-              },
-            ],
-            maxTokens: 300,
-            temperature: 0.5,
-          });
-          let text = (fallback.content ?? '').trim().slice(0, 300);
-          // This path sends straight through sendMessage, bypassing the guards in
-          // host sendText. Apply the same tool-leak check here, or a placeholder
-          // echoed by the model reaches the user through the back door.
-          const { findToolPlaceholder } = await import('./host-api.js');
-          const leak = findToolPlaceholder(text);
-          if (leak) {
-            text = text.split(leak).join('').trim();
-            logger.warn({ taskId: task.id, leak }, 'failsafe reply: stripped tool-result placeholder');
-          }
-          if (text && !closed) {
-            try {
-              // A failsafe is still a task delivery: same durable claim,
-              // actual-ACK bookkeeping and budget on either platform.
-              await host.telegram.sendText(text);
-            } catch (error) {
-              if (isUnknownPlatformDelivery(task.chatId, error)) {
-                if (!deliveryUnknown) await closeUnknownDelivery('failsafe_delivery_unknown');
-              }
-              else throw error;
+        // S03：failsafe 分型——聊天没回上可以自然短接；任务失败只能诚实报告。
+        const failsafeMode = classifyFailsafe({
+          hasContract: audit.hasContract(),
+          produced: host.runtime.didProduce(),
+          producedFinal: host.runtime.didProduceFinal(),
+          timedOut: deadline.totalExpired(),
+          deliveryUnknown,
+          closed,
+          isSelfPlay,
+          isGoalCheck,
+          background,
+          qqAssignment: !!qqAssignment,
+        });
+        if (failsafeMode === 'silent') {
+          endSummary = isGoalCheck ? 'goal_check_silent' : 'failed_silent';
+          logger.info({ taskId: task.id, chatId: task.chatId, isGoalCheck }, 'CodeAct failsafe suppressed for silent task');
+        } else {
+          try {
+            const ctx = await host.memory.recentContext(8);
+            const identity =
+              (await import('../pipeline/reply/prompt-builder.js')).buildCodeActIdentityPrompt(undefined, task.chatId);
+            const fallbackSystem = buildFailsafeSystemPrompt(identity, failsafeMode);
+            const budget = deadline.beginTurn();
+            if (deadline.totalExpired()) throw new Error('failsafe_deadline');
+            const fallback = await callWithFallback({
+              ...(budget !== undefined ? { totalTimeoutMs: Math.max(1, budget) } : {}),
+              // Keep the plain-text failsafe off the saturated reply chain.
+              usage: 'judge',
+              systemCachePrefix: fallbackSystem || undefined,
+              messages: [
+                {
+                  role: 'system',
+                  content: fallbackSystem,
+                },
+                {
+                  role: 'user',
+                  content: buildFailsafeUserPrompt({
+                    direction: task.contentDirection,
+                    context: ctx.slice(0, 1500),
+                    mode: failsafeMode,
+                  }),
+                },
+              ],
+              maxTokens: 300,
+              temperature: 0.5,
+            });
+            let text = (fallback.content ?? '').trim().slice(0, 300);
+            // Stripping a tool placeholder can leave no deliverable text.
+            const { findToolPlaceholder } = await import('./host-api.js');
+            const leak = findToolPlaceholder(text);
+            if (leak) {
+              text = text.split(leak).join('').trim();
+              logger.warn({ taskId: task.id, leak }, 'failsafe reply: stripped tool-result placeholder');
             }
+            if (deadline.totalExpired()) throw new Error('failsafe_deadline');
+            if (!text || closed) {
+              endSummary = 'failed_silent';
+            } else if (checkInputRevision()) {
+              try {
+                // A failsafe is still a task delivery: same durable claim,
+                // actual-ACK bookkeeping and budget on either platform.
+                await host.telegram.sendText(text);
+                endSummary = failsafeMode === 'task_failsafe'
+                  ? 'failed_task_failsafe_reported'
+                  : 'failsafe_plain_reply';
+              } catch (error) {
+                if (isUnknownPlatformDelivery(task.chatId, error)) {
+                  if (!deliveryUnknown) await closeUnknownDelivery('failsafe_delivery_unknown');
+                }
+                else throw error;
+              }
+            }
+          } catch (err) {
+            logger.warn({ err, taskId: task.id, mode: failsafeMode }, 'CodeAct failsafe reply failed');
+            if (deadline.totalExpired()) {
+              recordTaskDeadlineExceeded('CodeAct task deadline exceeded during failsafe');
+              closed = true;
+              endSummary = 'failed_timeout';
+            } else endSummary = 'failed_silent';
           }
-          if (!deliveryUnknown) endSummary = 'failsafe_plain_reply';
-        } catch (err) {
-          logger.warn({ err, taskId: task.id }, 'CodeAct failsafe reply failed');
-          endSummary = 'failed_silent';
         }
       }
     } else if (closed && !endSummary) {
-      endSummary = host.runtime.didProduceFinal() ? 'timeout_after_final' : 'failed_timeout';
+      // S03：总 deadline 到点 → 有界 checkpoint 续跑（默认 OFF），否则可观测失败。
+      let recovered = false;
+      if (
+        deadline.totalExpired() &&
+        env().CODEACT_TIMEOUT_RECOVERY_ENABLED &&
+        !background && !qqAssignment && !isGoalCheck && !isSelfPlay &&
+        !host.runtime.isWaitingForUser() &&
+        segment + 1 < env().AGENT_MAX_SEGMENTS &&
+        (task.timeoutRecoveries ?? 0) < (env().CODEACT_TIMEOUT_RECOVERY_MAX ?? 1) &&
+        (audit.hasContract() || host.runtime.didProduce())
+      ) {
+        try {
+          const key = await saveCheckpoint(task, {
+            history,
+            progressSummary: resumeSummary || 'task deadline exceeded; resume from checkpoint',
+            artifacts: [],
+            segment: segment + 1,
+            totalTurns: task.totalTurns ?? 0,
+            sendsUsed: task.sendsUsed ?? 0,
+          });
+          task.segment = segment + 1;
+          task.checkpointKey = key;
+          task.timeoutRecoveries = (task.timeoutRecoveries ?? 0) + 1;
+          task.audit = audit.snapshot();
+          task.status = 'queued';
+          state.putTask(task);
+          await persistCodeActTask(task);
+          await registerAgentChat(task.chatId, task.id);
+          const { enqueueResumeCodeActJob } = await import('./queue.js');
+          await enqueueResumeCodeActJob(task);
+          endSummary = `resumed_seg${segment + 1}_timeout`;
+          incrCounter('codeact_timeout_recovery_total', { outcome: 'resumed', surface: deadlineSurface });
+          logger.info(
+            {
+              taskId: task.id,
+              chatId: task.chatId,
+              segment: segment + 1,
+              timeoutRecoveries: task.timeoutRecoveries,
+              elapsedMs: deadline.elapsedMs(),
+            },
+            'CodeAct task timed out; checkpointed and re-enqueued',
+          );
+          recovered = true;
+        } catch (err) {
+          logger.warn({ err, taskId: task.id }, 'CodeAct timeout checkpoint recovery failed');
+          incrCounter('codeact_timeout_recovery_total', { outcome: 'failed', surface: deadlineSurface });
+        }
+      }
+      if (!recovered) {
+        endSummary = host.runtime.didProduceFinal() ? 'timeout_after_final' : 'failed_timeout';
+        if (deadline.totalExpired()) {
+          incrCounter('codeact_timeout_recovery_total', { outcome: 'exhausted', surface: deadlineSurface });
+        }
+      }
     }
 
     // Ensure ctx write + any fire-and-forget sends finished before Meta sees callback.
@@ -1149,6 +1258,21 @@ export async function runCodeActTask(task: DispatchTask): Promise<void> {
         assessment: task.assessment.status, turns: task.totalTurns ?? 0,
         totalCalls: task.audit.totalCalls, failedCalls: task.audit.failedCalls, retryCount: task.audit.retryCount,
         reasons: task.assessment.reasons });
+      if (behaviorEvolutionEnabledFor(task.chatId)) {
+        try {
+          collectBehaviorProposalFromTaskSummary({
+            taskId: task.id,
+            chatId: task.chatId,
+            assessment: task.assessment.status,
+            reasons: task.assessment.reasons,
+            totalCalls: task.audit.totalCalls,
+            failedCalls: task.audit.failedCalls,
+            retryCount: task.audit.retryCount,
+          });
+        } catch (err) {
+          logger.warn({ err, taskId: task.id }, 'behavior proposal collection failed');
+        }
+      }
       if (task.status === "done") settlePendingIntent(task.pendingIntent);
       if (backgroundRun) {
         try {
@@ -1373,6 +1497,16 @@ export async function runCodeActTask(task: DispatchTask): Promise<void> {
       await clearSpeakerBurst(task.chatId, task.targetUserId);
     } catch {
       /* non-critical */
+    }
+    // Unified cognitive receipts (AGI capability 1, default OFF): one terminal
+    // action receipt per finished segment. Resumed segments keep running and
+    // waiting_user is not terminal, so neither is closed here.
+    if (!endSummary.startsWith('resumed_seg') && endSummary !== 'waiting_user' && task.status !== 'waiting_user') {
+      try {
+        recordTaskTerminalReceipt(task, endSummary);
+      } catch (err) {
+        logger.debug({ err, taskId: task.id }, 'CodeAct terminal receipt failed (non-critical)');
+      }
     }
   }
   logger.info({ taskId: task.id, status: task.status, summary: task.resultSummary }, 'CodeAct task done');

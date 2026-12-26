@@ -8,7 +8,7 @@ import type { UpdateLike } from '../shared/types.js';
 import { fromTelegramChatId } from '../platform/identity.js';
 import { resolveConversationScope } from '../shared/privacy-scope.js';
 import { findConversationRef, isPlatformInternalId } from '../platform/identity-store.js';
-import { acceptInbox, claimInbox, expireInboxClaims, getInboxEntry, holdPendingInbox, listPendingInbox, renewInboxClaim, settleInbox } from './inbox-store.js';
+import { acceptInbox, claimInbox, expireInboxClaims, getInboxEntry, holdPendingInbox, listPendingInbox, maintainInboxRetention, renewInboxClaim, settleInbox } from './inbox-store.js';
 import type { InboxEntry, InboxLane } from './inbox-store.js';
 
 const context = new AsyncLocalStorage<MessageEventIdentity>();
@@ -115,6 +115,7 @@ export function startInboxRecovery(lane: Exclude<InboxLane, 'qq_heart'>,
     busy = true;
     try {
       expireInboxClaims();
+      maintainInboxRetention();
       const page = listPendingInbox(lane, cursor, 32);
       if (!page.length) { cursor = 0; return; }
       for (const entry of page) {

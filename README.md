@@ -218,7 +218,7 @@ the four-signal score is the same shape as AgentPulse's bot score).
 - 📖 **Shared group history** — cron-distilled "what happened" injected as callbacks like an old member would; correlation-scored retrieval (no accidental overlaps)
 - 🧵 **Continuous mind** — the previous thought/stance carries across messages; judging and writing share one first-person narrative
 - 📚 **Dialect exemplars & group norms** — per-chat style examples (content-free, style-only) + inferred implicit norms ("short messages, fast meme pickup") injected into prompts
-- 🎯 **Self-scored quality (ASI)** — multi-dimensional self-rating with rolling EMA feeding humanizer self-tuning
+- 🎯 **Self-scored quality (ASI)** — multi-dimensional self-rating with rolling ASI/uncanny EMA
 - 🌱 **Skill distillation** — small skills distilled every 6h, merged weekly; hobby distillation from group members into self-state
 
 **DM · collecting · games**
@@ -357,8 +357,7 @@ src/
 │   ├── context/          #   context mgmt + compression + 4-way retrieval
 │   ├── judge/            #   3-level judge (rules + micro + full AI)
 │   ├── reply/            #   generation + parsing + prompt building
-│   │   ├── segmenter.ts  #     code-driven smart segmentation
-│   │   └── humanizer.ts  #     humanizer (typos/delays/recalls/stickers/self-tune...)
+│   │   └── segmenter.ts  #     fact-safe deterministic segmentation + humanization
 │   ├── dm-relay/         #   DM assistant
 │   ├── gacha/            #   card collecting + wishlist trading
 │   ├── games/            #   party games
@@ -559,8 +558,6 @@ Everything is env-driven, see [`.env.example`](.env.example). Core knobs:
 | `ALLOWLIST_ENABLED` | Group allowlist | `false` |
 | `ALLOWLIST_BOT_FLOW_ENABLED` | Allowlist bot flow (DM application + AI review + master verdict) | `false` |
 | `ALLOWLIST_REVIEW_ON_JOIN` | Auto AI-review when the bot is added to a group | `false` |
-| `GEMINI_API_KEY` | Gemini web-search key (AI Studio); empty = xAI/DDG fallback | (optional) |
-| `GEMINI_SEARCH_MODEL` / `GEMINI_SEARCH_PROXY` | Search model / proxy when egress is restricted | `gemini-2.5-flash-lite` / — |
 | `FIRECRAWL_API_KEY` / `FIRECRAWL_API_URL` | Scrape fallback (self-hosted can be localhost) | (optional) |
 | `RESIDENT_STICKER_PACKS` | Resident sticker pack set_names (comma-separated) | (optional) |
 | `META_SUBAGENT_ENABLED` | Meta+Subagent+CodeAct orchestration | `false` |
@@ -680,7 +677,7 @@ Drop a JSON file into `data/skills/` to add a custom tool, no code changes:
 
 Supports `type: "http"` (SSRF-guarded). See `data/skills/README.md`.
 
-NyatBot also includes an opt-in public plugin marketplace at `/market/` with community submissions, deterministic + AI review, owner approval, and install prompts for users' own bot instances. See [Plugins & marketplace](docs/plugins.md).
+NyatBot also includes an opt-in private mod marketplace at `/market/admin/`. Mods unify data-only skills and MCP servers, support local `mods/` imports, and require admin authentication plus deterministic/AI review and owner approval. Nothing is uploaded to GitHub. See [Mods](docs/mods.md).
 
 ---
 
@@ -1661,7 +1658,7 @@ before. **Same code does not mean same symptom** — the surrounding data decide
 Two things worth recording:
 
 - **The default `botId` is a footgun.** `findRelevantExperience` defaults to `'self'`,
-  but every stored row has `origin_bot = 'hunhebi_bot'` (from `BOT_USERNAME`). Querying
+  but every stored row has `origin_bot = 'example_nyat_bot'` (from `BOT_USERNAME`). Querying
   with the default returns nothing and looks exactly like the tokenizer bug. Production
   passes `env().BOT_USERNAME` so it is fine, but a probe that forgets it will mislead you
   — mine did, twice, before I checked the data.
@@ -2129,13 +2126,13 @@ never acts on its own.
 
 # 2. .env graylist (persistent, comma-separated chatIds)
 ANTIAD_ENABLED=true
-ANTIAD_CHAT_IDS=-1002750574953,-1003184176508
+ANTIAD_CHAT_IDS=-1001000000001,-1001000000002
 
 # 3. runtime, this group only, with a TTL (hours) — no restart needed
-redis-cli -n 5 set xxb:trench:antiad:-1002750574953 "$(date +%s)" EX 21600
+redis-cli -n 5 set xxb:trench:antiad:-1001000000001 "$(date +%s)" EX 21600
 
 # turn it back off
-redis-cli -n 5 del xxb:trench:antiad:-1002750574953
+redis-cli -n 5 del xxb:trench:antiad:-1001000000001
 ```
 
 Without one of those the module is inert: no measurement, no Frame line, no cost.

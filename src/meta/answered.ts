@@ -47,7 +47,7 @@ export async function markMessageAnswered(chatId: number, messageId: number): Pr
     }
     // round 132：**同一次回答不能记两个戳。**
     //
-    // 生产实测 `xxb:meta:answered:-1003350411234:68491` =
+    // 生产实测 `xxb:meta:answered:-1001000000003:68491` =
     //   1790169018,1790169058,1790169058,1790169094
     //                     ^^^^^^^^^ 同一秒两个戳，而那个锚点只成功发过一条。
     //

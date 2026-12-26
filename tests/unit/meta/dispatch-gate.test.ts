@@ -43,6 +43,7 @@ vi.mock('../../../src/shared/config.js', () => ({
 const envBase = {
   TIMING_GATE_ENABLED: true,
   META_DISPATCH_GATE_ENABLED: true,
+  META_TIMING_DECISION_OWNER_ENABLED: false,
   META_DEFER_ENABLED: true,
   TIMING_WAIT_MIN_SEC: 5,
 };
@@ -53,6 +54,7 @@ describe('evaluateDispatchGate', () => {
     vi.clearAllMocks();
     envBase.TIMING_GATE_ENABLED = true;
     envBase.META_DISPATCH_GATE_ENABLED = true;
+    envBase.META_TIMING_DECISION_OWNER_ENABLED = false;
     envBase.META_DEFER_ENABLED = true;
     scheduleMetaDeferReeval.mockResolvedValue(true);
   });
@@ -90,6 +92,33 @@ describe('evaluateDispatchGate', () => {
     await evaluateDispatchGate({ ...base, chatId: -(2 ** 52 + 10) });
     expect(runTimingGate).toHaveBeenCalledWith(expect.objectContaining({
       botUid: 2 ** 52 + 11, botName: 'QQ喵', botNicknames: ['QQ喵'],
+    }));
+  });
+
+  it('decision-owner mode makes dispatch the sole timing authority', async () => {
+    envBase.META_DISPATCH_GATE_ENABLED = false;
+    envBase.META_TIMING_DECISION_OWNER_ENABLED = true;
+    runTimingGate.mockResolvedValueOnce({ action: 'continue', reason: 'ok' });
+    const { evaluateDispatchGate } = await import('../../../src/meta/dispatch-gate.js');
+    expect(await evaluateDispatchGate(base)).toEqual({ verdict: 'allow', reason: 'ok' });
+    expect(runTimingGate).toHaveBeenCalledOnce();
+  });
+
+  it('preserves typed Heart authority through wait anchoring', async () => {
+    const dispatchDecision = { source: 'heart' as const, autoDispatch: true };
+    runTimingGate.mockResolvedValueOnce({ action: 'wait', waitSec: 20, reason: 'paced' });
+    const { evaluateDispatchGate } = await import('../../../src/meta/dispatch-gate.js');
+    await evaluateDispatchGate({ ...base, dispatchDecision });
+    expect(setMetaWaitAnchor).toHaveBeenCalledWith(expect.objectContaining({ dispatchDecision }), 140);
+  });
+
+  it('preserves typed Heart authority through defer replay', async () => {
+    const dispatchDecision = { source: 'heart' as const, autoDispatch: true };
+    runTimingGate.mockResolvedValueOnce({ action: 'no_action', deferOnly: true, reason: 'cooldown' });
+    const { evaluateDispatchGate } = await import('../../../src/meta/dispatch-gate.js');
+    await evaluateDispatchGate({ ...base, dispatchDecision });
+    expect(scheduleMetaDeferReeval).toHaveBeenCalledWith(expect.objectContaining({
+      entry: expect.objectContaining({ dispatchDecision }),
     }));
   });
 

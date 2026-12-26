@@ -25,10 +25,8 @@ export const timingSection = {
   // 实测依据：324 次调用 199 次解析失败(61%)，成功里 124/125 是 no_action
   // （理由清一色同一条规则的改写）。token 占比仅 ~0.2%，省 token 不是理由。
   TIMING_GATE_LLM_ENABLED: booleanFromEnv.default(true),
-  // 阶段 1：消息去抖窗口（毫秒）。0 = 关闭去抖。
-  // 同一 chat 内，新消息会重置定时器；超过 MAX_BUFFER_MS 强制 flush 防止饥饿。
-  TIMING_DEBOUNCE_MS: z.coerce.number().int().nonnegative().default(2000),
-  TIMING_DEBOUNCE_MAX_BUFFER_MS: z.coerce.number().int().nonnegative().default(8000),
+  // 阶段 1：旧 pipeline/timing/defer.ts 的 debounce 窗口已随退役残簇删除
+  // （2026-12-25）。Meta 侧合批由 attention coalesce 控制。
   // 阶段 2：ChatRuntime 状态过期时间（秒）。超过则视作 STOP 默认状态。
   TIMING_STATE_TTL_SEC: z.coerce.number().int().positive().default(86400),
   // 阶段 3：Timing Gate LLM usage label。默认走 judge usage（小模型）。
@@ -38,35 +36,7 @@ export const timingSection = {
   // 理由全部命中 timing-gate.md 里那条显式规则（"群友彼此在聊 → 别硬挤"）。
   // 保守设计：只在结构完全明确时短路，模糊情况仍交给 LLM（失败方向是多烧一次，不是丢回复）。
   TIMING_GATE_PRECHECK_ENABLED: booleanFromEnv.default(false),
-  // 冷却作为"事实"交给模型，而不是静默丢弃。
-  // 旧行为把决定权从模型拿走，且 dispatch gate 还会再拦一次——
-  // 而 heart 的 LLM 调用已经烧掉了（实测 6h 内 68 次 cooldown 短路发生在
-  // heart 决定 reply 之后）。开=模型自己掂量；关=旧的静默丢弃。
-  HEART_COOLDOWN_AS_FACT: booleanFromEnv.default(false),
-  // heart 已经带事实做过时机判断（它自己就是 gate）→ 派发前不再重复过闸。
-  // 实测 6h 内 68 次 cooldown + 38 次 talk-value 短路发生在 heart 决定 reply
-  // 之后 = 那次 heart 调用白烧。开=模型自己控制；关=旧的双闸行为。
-  HEART_DECIDES_TIMING: booleanFromEnv.default(false),
-  // 心流 LLM 失败时的**保句闸**（2026-09-21 新增的前置功能）。
-  //
-  // 实测：`heart LLM failed, fail-closed pass` 在日志里 1867 次，占全部心流
-  // 裁决（7443 次）的 25%；失败原因 64% 是 "All labels exhausted"（整条
-  // fallback 链死透），其余是超时/限流/内容审查。
-  //
-  // 旧行为一律 pass = **消息被永久丢弃**。对没人叫 bot 的群聊消息没毛病，
-  // 但对直接叫到 bot 的那句是另一回事：有人 @ 了本喵问一件事，因为线路故障，
-  // 这句话就此消失，对方永远等不到回复。这和"无视直接提问是另一种失败"
-  // 是同一条原则——只是失败方从模型变成了线路。
-  //
-  // 开 = 被直接叫到的消息转 wait（稍后重评）而不是 pass（丢弃）；
-  //       没被叫到的仍旧 pass，避免线路故障时把整群闲聊都排成重试。
-  // 关 = 完全回到旧行为（一律 pass）。
-  HEART_LLM_FAIL_KEEP_ADDRESSED: booleanFromEnv.default(true),
-  // 关系修复：把"我说了句没讨好的话、之后没再提"作为事实交给模型，
-  // 由它决定要不要回去说点什么。宿主只呈现，不代发、不自动道歉。
-  // 触发信号已存在（outcome.ts 的 explicit_negative / repair_loop → 'corrected'），
-  // 但此前没有消费方（action-board 的 repair 动作有定义、无生产者）。
-  REPAIR_ENABLED: booleanFromEnv.default(false),
+  // （REPAIR_ENABLED 2026-12-25 退役：唯一读者是已删除的 tracking/repair.ts。）
   // 主动发言意愿闸（reward model）：主动开口前用一次便宜的 judge 判断
   // "现在发这句话合不合适"。原作者注释：取代扁平概率、针对主动 bot 的
   // 头号失败模式（不合时宜地打断）。fail-OPEN：闸门故障绝不让 bot 变哑。
@@ -104,6 +74,43 @@ export const timingSection = {
   // topic_present 低于此值算"聊天里没提过"，user_asked 低于此值算"用户没在问"；两者都低才拦。
   GROUNDING_PRESENT_MAX: z.coerce.number().min(0).max(1).default(0.35),
   GROUNDING_ASKED_MAX: z.coerce.number().min(0).max(1).default(0.35),
+  // S07 发送前 guard 分层：拒绝时始终记录统一 reason/guard 指标（纯观测，
+  // 不改变发送行为）；开启后额外对灰度 chat 的 LLM guard 使用总 deadline
+  // 与 shadow 降级。默认 OFF，发送行为保持与改动前完全一致。
+  SEND_GUARD_LAYERED_ENABLED: booleanFromEnv.default(false),
+  // 分层 guard 灰度 chatId 列表；空 = 开关开启后所有 chat。
+  SEND_GUARD_LAYERED_CHAT_IDS: z
+    .string()
+    .default('')
+    .transform((s) => {
+      const t = s.trim();
+      if (!t) return [] as number[];
+      return t
+        .split(',')
+        .map((x) => Number(x.trim()))
+        .filter((n) => Number.isSafeInteger(n) && n !== 0);
+    }),
+  // LLM guard 总 deadline（毫秒）。默认 1200：超过就 fail-open，不能拖住发送。
+  SEND_GUARD_LLM_TIMEOUT_MS: z.coerce.number().int().positive().max(30_000).default(1200),
+  // shadow 模式：LLM guard 仍执行并计量，但只记 shadow_blocked，不拦截发送。默认 OFF。
+  SEND_GUARD_LLM_SHADOW: booleanFromEnv.default(false),
+  // S08 Telegram 分片：默认 OFF。首片永远单独先发以保首条 ACK；开启后灰度 chat
+  // 的其余分片按有界并发发送，失败即停止派发新分片，已确认分片按 partIndex 排序保留。
+  TELEGRAM_SHARD_CONCURRENCY_ENABLED: booleanFromEnv.default(false),
+  // 分片并发灰度 chatId 列表；空 = 开关开启后所有 chat。
+  TELEGRAM_SHARD_CONCURRENCY_CHAT_IDS: z
+    .string()
+    .default('')
+    .transform((s) => {
+      const t = s.trim();
+      if (!t) return [] as number[];
+      return t
+        .split(',')
+        .map((x) => Number(x.trim()))
+        .filter((n) => Number.isSafeInteger(n) && n !== 0);
+    }),
+  // 后续分片并发上限（1 = 完全串行）。默认 2。
+  TELEGRAM_SHARD_CONCURRENCY: z.coerce.number().int().positive().max(4).default(2),
   // TypeSafe System One 接入。/v1/systemone；key 是 secret（.env，勿提交）。
   TYPESAFE_ENDPOINT: z.string().default('https://api.typesafe.ai/v1/systemone'),
   TYPESAFE_MODEL: z.string().default('jev-latest'),

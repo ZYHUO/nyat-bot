@@ -16,8 +16,10 @@ export function initLlmMetrics(): void {
   if (inited) return;
   inited = true;
   llmEvents.on('result', (e: LlmResultEvent) => {
-    incrCounter('llm_requests_total', { usage: e.usage, label: e.label, outcome: e.outcome });
-    if (e.outcome === 'error') return; // failed attempt: only the request counter, no tokens/latency
+    incrCounter('llm_requests_total', { usage: e.usage, label: e.label, outcome: e.outcome }, e.providerRequests ?? 1);
+    const hasUsage = e.inputKnown === true || e.promptTokens > 0 || e.completionTokens > 0
+      || e.cachedTokens !== undefined || e.cacheWriteTokens !== undefined;
+    if (e.outcome === 'error' && !hasUsage) return;
     incrCounter('llm_tokens_total', { usage: e.usage, kind: 'prompt' }, e.promptTokens);
     incrCounter('llm_tokens_total', { usage: e.usage, kind: 'completion' }, e.completionTokens);
     if (validTokenCount(e.cachedTokens) && e.cachedTokens > 0) incrCounter('llm_tokens_total', { usage: e.usage, kind: 'cached' }, e.cachedTokens);

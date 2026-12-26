@@ -30,6 +30,7 @@
 import { getDb } from '../db/sqlite.js';
 import { env } from '../env.js';
 import { logger } from '../shared/logger.js';
+import { beijingDateKey } from '../shared/beijing-time.js';
 
 export type QuantTier = 1 | 2 | 3 | 4;
 export type InteractionQuality = 'friendly' | 'dependent' | 'instrumental' | 'hostile';
@@ -153,13 +154,13 @@ export function mapRelationshipEventToQuality(summary: string): InteractionQuali
   return 'instrumental';
 }
 
-/** UTC 今日 (YYYY-MM-DD),与 daily_stats 同一天口径。 */
-function todayUtc(): string {
-  return new Date().toISOString().slice(0, 10);
+/** 北京今日 (YYYY-MM-DD)，与 daily_stats 同一天口径。 */
+function todayBeijing(): string {
+  return beijingDateKey();
 }
 
 function dateDaysAgo(days: number): string {
-  return new Date(Date.now() - days * 86400_000).toISOString().slice(0, 10);
+  return beijingDateKey(Date.now() - days * 86400_000);
 }
 
 /**
@@ -176,7 +177,7 @@ export function recordRelationshipActivity(chatId: number, uid: number): void {
          VALUES (?, ?, ?, 1)
          ON CONFLICT(chat_id, uid, date) DO UPDATE SET msg_count = msg_count + 1`,
       )
-      .run(chatId, uid, todayUtc());
+      .run(chatId, uid, todayBeijing());
   } catch (err) {
     logger.debug({ err, chatId, uid }, 'recordRelationshipActivity failed (non-critical)');
   }

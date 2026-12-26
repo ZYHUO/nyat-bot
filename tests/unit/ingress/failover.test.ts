@@ -12,6 +12,20 @@ describe('polling recovery respects available transport', () => {
     await vi.advanceTimersByTimeAsync(120000);
     expect(redis.set).toHaveBeenCalledWith('xxb:ingress:mode', available ? 'webhook' : 'polling');
     if (!available) expect(redis.set).not.toHaveBeenCalledWith('xxb:ingress:webhook_since', expect.anything());
-    expect(exit).toHaveBeenCalledOnce();
+    expect(exit).toHaveBeenCalledWith(75);
+  });
+
+  it('exits with non-zero code 75 when webhook recovery window elapses so Restart=on-failure also restarts', async () => {
+    vi.useFakeTimers();
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const redis = {
+      get: vi.fn().mockResolvedValue(String(Date.now() - 2_000_000)),
+      set: vi.fn().mockResolvedValue('OK'),
+      del: vi.fn().mockResolvedValue(1),
+    };
+    startIngressWatchdog(redis as never, 'webhook');
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(redis.set).toHaveBeenCalledWith('xxb:ingress:mode', 'polling');
+    expect(exit).toHaveBeenCalledWith(75);
   });
 });

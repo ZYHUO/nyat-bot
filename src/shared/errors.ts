@@ -11,16 +11,32 @@ export class AppError extends Error {
   }
 }
 
+export interface AIErrorDetails {
+  tokenUsage?: {
+    prompt: number;
+    completion: number;
+    total?: number;
+    cached?: number;
+    cacheWrite?: number;
+    inputKnown?: boolean;
+  };
+  latencyMs?: number;
+  providerRequests?: number;
+  transportPath?: string;
+}
+
 /** AI provider errors (timeout, rate-limit, bad response) */
 export class AIError extends AppError {
   public readonly provider: string;
   public readonly model: string;
+  public readonly details?: AIErrorDetails;
 
-  constructor(message: string, provider: string, model: string, code = 'AI_ERROR') {
+  constructor(message: string, provider: string, model: string, code = 'AI_ERROR', details?: AIErrorDetails) {
     super(message, code, 502);
     this.name = 'AIError';
     this.provider = provider;
     this.model = model;
+    this.details = details;
   }
 }
 

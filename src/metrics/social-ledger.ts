@@ -32,7 +32,7 @@ const _pending = new Map<string, number>();
 let _timer: NodeJS.Timeout | undefined;
 let _inited = false;
 
-/** UTC 'YYYY-MM-DD' —— 与 llm_token_daily 同口径,两张表才能对齐着看。 */
+/** UTC 'YYYY-MM-DD' —— 与 llm_token_daily 同口径（timezone: 'UTC'），两张表才能对齐着看。 */
 function utcDate(): string {
   return new Date().toISOString().slice(0, 10);
 }

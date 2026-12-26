@@ -5,6 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 let db: Database.Database;
 const projection = vi.hoisted(() => vi.fn());
 
+vi.mock('../../../src/env.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../../src/env.js')>();
+  return { ...actual, env: () => ({ ...actual.env(), EMOTION_CONTINUITY_ENABLED: false,
+    COGNITIVE_EVENTS_ENABLED: true, COGNITIVE_OUTBOX_ENABLED: false,
+    COGNITIVE_CONTINUITY_ENABLED: true, COGNITIVE_PROCESS_RUNTIME_ENABLED: true }) };
+});
 vi.mock('../../../src/db/sqlite.js', () => ({ getDb: () => db }));
 vi.mock('../../../src/pipeline/context/manager.js', () => ({ getRecent: async () => [] }));
 vi.mock('../../../src/bot/bot.js', () => ({ getBotIdentity: () => ({ uid: 12345 }) }));

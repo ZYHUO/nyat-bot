@@ -1,6 +1,6 @@
 # Flag census — 全量旗标清单
 
-生成方式：`python3 scripts/flag-census.py`（纯静态：逐段读 `src/env-sections/*.ts` 的注释与默认值 + 指定来源文件值 + 缓存源码文本的六类正则扫描）。只写清单产物，不读取数据库、进程环境或运行时配置覆盖。
+生成方式：`python3 scripts/flag-census.py`（纯静态：逐段读 `src/env-sections/*.ts` 的注释与默认值 + 指定来源文件值 + 缓存源码文本的七类正则扫描）。只写清单产物，不读取数据库、进程环境或运行时配置覆盖。
 
 配置来源：公开模板 ".env.example"。默认使用 .env.example；本地运维可用 --env-file 指定其他文件。未填写的键按 schema 默认值统计；以下启用状态仅代表该静态来源，**不代表生产实际状态**。凭据及非布尔、非数字的来源值均已脱敏。
 
@@ -14,64 +14,64 @@
 
 | 段 | 文件 | 键数 | 布尔 | 来源启用 | 管什么 |
 |---|---|---|---|---|---|
-| `ai` | [`src/env-sections/ai.ts`](../src/env-sections/ai.ts) | 12 | 2 | 0 | TypeSafe System One (Jev) 结构化判断 + round 198 的每 model 在飞上限 |
-| `infra` | [`src/env-sections/infra.ts`](../src/env-sections/infra.ts) | 112 | 30 | 5 | Telegram / Redis / SQLite / Qdrant / NyatDB / Server / 工具与密钥 / 跟踪 / 主人与身份 / 知识库 / 媒体开关 |
-| `memory` | [`src/env-sections/memory.ts`](../src/env-sections/memory.ts) | 37 | 19 | 1 | 主动参与、DM↔群记忆连结、长期记忆嵌入与相关性、CodeAct 长期记忆注入 |
-| `timing` | [`src/env-sections/timing.ts`](../src/env-sections/timing.ts) | 37 | 23 | 3 | Timing Gate（去抖 + 状态机 + LLM gate + talk-value + continuation） |
+| `ai` | [`src/env-sections/ai.ts`](../src/env-sections/ai.ts) | 21 | 6 | 2 | TypeSafe System One (Jev) 结构化判断 + round 198 的每 model 在飞上限 |
+| `infra` | [`src/env-sections/infra.ts`](../src/env-sections/infra.ts) | 113 | 31 | 3 | Telegram / Redis / SQLite / Qdrant / NyatDB / Server / 工具与密钥 / 跟踪 / 主人与身份 / 知识库 / 媒体开关 |
+| `memory` | [`src/env-sections/memory.ts`](../src/env-sections/memory.ts) | 34 | 17 | 1 | 主动参与、DM↔群记忆连结、长期记忆嵌入与相关性、CodeAct 长期记忆注入 |
+| `timing` | [`src/env-sections/timing.ts`](../src/env-sections/timing.ts) | 38 | 22 | 2 | Timing Gate（去抖 + 状态机 + LLM gate + talk-value + continuation） |
 | `judge` | [`src/env-sections/judge.ts`](../src/env-sections/judge.ts) | 24 | 3 | 0 | 定型判断基座 + 深度反思 |
-| `cognition` | [`src/env-sections/cognition.ts`](../src/env-sections/cognition.ts) | 33 | 19 | 0 | AGI Level 4/5/6：经验沉淀、自我技能、爱好、经验验证、Dreaming、长期任务、证据门、Loop 策略、多智能体共享、世界状态、context rot、群体风格、ToM、记忆陈旧、Task 架构、反向阀门 |
-| `core` | [`src/env-sections/core.ts`](../src/env-sections/core.ts) | 38 | 24 | 5 | Core v2 Phase 0（Belief View + 黑板 ACL + L2 permission gate）+ 小模型增强 |
-| `self` | [`src/env-sections/self.ts`](../src/env-sections/self.ts) | 28 | 12 | 0 | 好奇心目标、自我模型、统一唤醒循环、StepFun 配额消费引擎、Mundo 难题攻坚 |
-| `turn` | [`src/env-sections/turn.ts`](../src/env-sections/turn.ts) | 33 | 20 | 3 | Turn Actor + Agentic planner + 中期记忆 |
-| `meta` | [`src/env-sections/meta.ts`](../src/env-sections/meta.ts) | 61 | 23 | 3 | Meta + Subagent 编排层 |
+| `cognition` | [`src/env-sections/cognition.ts`](../src/env-sections/cognition.ts) | 32 | 19 | 0 | AGI Level 4/5/6：经验沉淀、自我技能、爱好、经验验证、Dreaming、长期任务、证据门、Loop 策略、多智能体共享、世界状态、context rot、群体风格、ToM、记忆陈旧、Task 架构、反向阀门 |
+| `core` | [`src/env-sections/core.ts`](../src/env-sections/core.ts) | 37 | 22 | 4 | Core v2 Phase 0（Belief View + 黑板 ACL + L2 permission gate）+ 小模型增强 |
+| `self` | [`src/env-sections/self.ts`](../src/env-sections/self.ts) | 26 | 10 | 0 | 好奇心目标、自我模型、统一唤醒循环、StepFun 配额消费引擎、Mundo 难题攻坚 |
+| `turn` | [`src/env-sections/turn.ts`](../src/env-sections/turn.ts) | 14 | 9 | 0 | Turn Actor + Agentic planner + 中期记忆 |
+| `meta` | [`src/env-sections/meta.ts`](../src/env-sections/meta.ts) | 67 | 27 | 2 | Meta + Subagent 编排层 |
 | `features` | [`src/env-sections/features.ts`](../src/env-sections/features.ts) | 66 | 28 | 9 | StepFun 全网搜索、反广告行为气压、Silence Alert、Computer-use sandbox、Learner |
-| `social` | [`src/env-sections/social.ts`](../src/env-sections/social.ts) | 57 | 27 | 12 | 主动搭话、RSS 监控、天气感知、其他 bot 命令学习、Multi-Agent 协调 |
-| `life` | [`src/env-sections/life.ts`](../src/env-sections/life.ts) | 41 | 16 | 0 | 硬作息门、DM 好感私聊、上学日程、心情漂移、自我叙事、NyatOS 影子、发言额度、关系叙事、TTS |
+| `social` | [`src/env-sections/social.ts`](../src/env-sections/social.ts) | 32 | 15 | 2 | 主动搭话、RSS 监控、天气感知、其他 bot 命令学习、Multi-Agent 协调 |
+| `life` | [`src/env-sections/life.ts`](../src/env-sections/life.ts) | 40 | 16 | 0 | 硬作息门、DM 好感私聊、上学日程、心情漂移、自我叙事、NyatOS 影子、发言额度、关系叙事、TTS |
 
 ## 总量
 
 | | |
 |---|---|
-| total_keys | 579 |
-| bool_flags | 246 |
-| on_in_source | 41 |
-| set_in_source | 122 |
-| dead_no_reader | 6 |
+| total_keys | 544 |
+| bool_flags | 225 |
+| on_in_source | 25 |
+| set_in_source | 123 |
+| dead_no_reader | 2 |
 | dead_and_on | 0 |
-| phantom_only_in_tests | 1 |
+| phantom_only_in_tests | 0 |
 
-**246 个布尔旗标里，来源文件与 schema 默认值合计启用 41 个。** 这是可重复生成的静态清单，不能证明运行中的服务已启用这些功能。
+**225 个布尔旗标里，来源文件与 schema 默认值合计启用 25 个。** 这是可重复生成的静态清单，不能证明运行中的服务已启用这些功能。
 
-`readers` 列 = src/ 里 `env().<FLAG>` 出现的文件。`解构` 列 = 只在那里以 `const { FLAG } = env()` 之类形式出现的位置。**空 = 没人读**（要么是给脚本/外部进程读的 `process.env` 旗标，要么是死旗标）。
+`readers` 列 = src/ 里 `env().<FLAG>`、别名解构、`envShim()` 或经 `config/cfg/opts/current/settings` 读取出现的文件。`解构` 列 = 只在那里以 `const { FLAG } = env()` 之类形式出现的位置。**空 = 没人读**（要么是给脚本/外部进程读的 `process.env` 旗标，要么是死旗标）。
 
 ## 🔴 死旗标：来源启用，但代码里一个字都没有（0 个）
 
-这些是"以为在跑"的开关。判定要求 src/ + scripts/ + packages/ 全无命中（`env().FLAG` / 解构 / `process.env.FLAG` 三种读法都算过）。
+这些是"以为在跑"的开关。判定要求 src/ + scripts/ + packages/ 全无命中（`env().FLAG` / 解构 / envShim / config 间接读取 / `process.env.FLAG` 都算过）。
 
 | flag | 段 | 来源值 | 注释怎么说 | tests/ 里有吗 |
 |---|---|---|---|---|
 
-## 🟡 假开关：只被测试 mock，src/ 不读（1 个）
+## 🟡 假开关：只被测试 mock，src/ 不读（0 个）
 
 比死旗标更坏——测试把它们当闸门 mock，于是"关着它"的断言其实什么都没验证。
 
-⚠️ 2026-09-21 更正：我曾据这份清单写过"CORE_BELIEF_VIEW_ENABLED / CORE_BLACKBOARD_ENABLED / CORE_PERMISSION_GATE_ENABLED 三个全是假开关，src/core/ 那一套无条件跑着"。**前两个说法错了**——BELIEF_VIEW 在 src/core/state.ts:49 被读（`e.CORE_BELIEF_VIEW_ENABLED`），PERMISSION_GATE 在 src/core/loop.ts:292 被读（`envShim().CORE_PERMISSION_GATE_ENABLED`）。只有 BLACKBOARD 是真的没人读。教训：读法不止 `env().FLAG` 一种，而"某一列是空"不等于"没人读"。
+⚠️ 读法不止 `env().FLAG` 一种，别名和 env shim 都可能是真实读者； Core v2 loop 及其 BELIEF_VIEW / PERMISSION_GATE 专用开关已于 2026-12-06 退役，见下方已退役清单。
 
 | flag | 段 | 来源值 | 测试里怎么用 |
 |---|---|---|---|
-| `LOOP_POLICY_MAX` | cognition | — | tests/unit/subagent/prompt-inputs.test.ts |
 
-## 来源启用的旗标（41 个）
+## 来源启用的旗标（25 个）
 
 按段分组、段内按名字排序——要加旗标时照这个找位置。
 
 | 段 | flag | 默认 | 来源值 | 是什么（注释摘要） | 读者 |
 |---|---|---|---|---|---|
-| core | `AGENCY_FAIL_CLOSED` | true | None |  | **无人读** |
+| ai | `SMART_GROUP_ACCOUNT_FALLBACK` | true | None |  | ai/smart-group.ts |
+| ai | `SMART_GROUP_DIVERSIFY_UPSTREAM` | true | None |  | ai/smart-group.ts |
+| core | `AGENCY_FAIL_CLOSED` | true | None |  | agent/agency-policy.ts |
 | core | `COGNITIVE_EVENTS_ENABLED` | true | true | Durable perception/event log. Disable only for emergency rollback; callers remain fail-soft when the migration is not present yet. | agent/cognitive-events.ts |
 | core | `COGNITIVE_OUTBOX_ENABLED` | true | None |  | agent/cognitive-events.ts, cron/scheduler.ts |
 | core | `CORE_DUAL_WRITE` | true | None | Phase 2 双写：旧表写入后同步 belief（读投影）。默认开（best-effort， 失败只打日志不拦路）。关掉则 core_beliefs 停更，读侧照常。 | core/migrate.ts |
-| core | `CORE_V2_ENABLED` | true | None | 总开关（默认开；关掉则 isCoreChat 全 false，shadow 零开销）。 | core/loop.ts |
 | features | `CODEACT_WEB_SEARCH_ENABLED` | true | None |  | subagent/host-api.ts |
 | features | `CONTEXT_ENGINE_ENABLED` | true | None | Context Engine:组装 Meta/Subagent prompt 时打 Manifest(可观测+稳定前缀)。 | context-engine/index.ts |
 | features | `CONTROL_BASELINE_ENABLED` | true | None | 踢人（admin.kick）总闸。默认关。 为什么单独一个 flag 而不跟 ANTIAD_ENABLED 绑：删消息/禁言可逆，踢人不可逆 （对方要自己加回来）。群主明确要"能踢"才开，且仍由模型按 Frame 里的事实决定。 同时段对照基线采集 cron。默认开；它纯只读（只拍快照），关掉只会让 | cron/scheduler.ts |
@@ -79,42 +79,27 @@
 | features | `SANDBOX_BROWSER_ENABLED` | true | None |  | sandbox/browser.ts |
 | features | `SANDBOX_BWRAP_ENABLED` | true | None | Phase 15 真隔离: bwrap userns 沙盒默认开。 | sandbox/terminal.ts |
 | features | `SANDBOX_REQUIRE_ISOLATION` | true | None | 隔离能力不可用时默认拒绝执行；仅在明确应急配置为 false 时允许宿主回退。 | sandbox/terminal.ts |
-| features | `SANDBOX_TERMINAL_ENABLED` | true | None |  | sandbox/terminal.ts |
+| features | `SANDBOX_TERMINAL_ENABLED` | true | None |  | index.ts, sandbox/terminal.ts |
 | features | `STEPFUN_SEARCH_ENABLED` | true | None | ── StepFun 全网搜索（2026-09-20 起作为**主路由**）──────────────── 原 4 条 fallback 链（Gemini grounding / new-api grok / SearxNG / DDG）整体保留为 后备，但默认走 stepfun 的 POST / | pipeline/tools/search.ts |
 | infra | `ALLOWLIST_AUTO_AI_REVIEW` | true | true |  | allowlist/bot-flow.ts, cron/sleep-cycle.ts |
-| infra | `CRON_ENABLED` | true | None | Cron master switch — read via env() like every other flag (kilo review). | cron/scheduler.ts |
-| infra | `JUDGE_KNOWLEDGE_GROUP` | true | None |  | core/state.ts, pipeline/judge/judge.ts |
-| infra | `JUDGE_KNOWLEDGE_PERMANENT` | true | None |  | core/state.ts, pipeline/judge/judge.ts |
+| infra | `CRON_ENABLED` | true | None | Cron master switch — read via env() like every other flag (kilo review). | admin/feature-status.ts, cron/scheduler.ts, index.ts |
 | infra | `VIDEO_DESCRIBE_ENABLED` | true | None | 视频理解（2026-09-21）。默认开——它跟 audio/PDF 那俩不一样:那两个是"供应商 读不了所以必败"，这个是**真的能跑**。实测 step-5-preview 吃 base64 video_url， 6 秒测试视频准确描述了内容。关掉只退回中性占位（[视频]），不会报错。  为什么 | pipeline/multimodal.ts |
 | memory | `MEMORY_REMOTE_EMBED_LOCAL_FALLBACK` | true | None |  | memory/embedding.ts |
-| meta | `REPLY_HUMANIZER_SAFE_MODE` | true | None |  | pipeline/stages/deliver.ts |
 | meta | `REPLY_LONG_TEXT_SAFE_SPLIT_ENABLED` | true | None | 回复形态与安全分段：先灰度控制，关闭时保留旧回复路径。 （REPLY_MODE_ENABLED / REPLY_ACK_THEN_EXPAND_ENABLED / REPLY_MICRO_REACTION_MAX_CHARS / REPLY_ACK_MAX_CHARS / REPLY_MAX_EXP | pipeline/reply/reply.ts |
 | meta | `TASK_PROGRESS_ENABLED` | true | None | 长任务用户可见阶段通知：运行时负责短确认/保活，失败不影响任务执行。 | agent/task-progress.ts |
 | social | `BOT_REPLY_DELEGATION_ENABLED` | true | None | 回复式代发(bots.command 带 replyToMessageId):让别的 bot 代罚。 默认开——它比 admin.kick 更窄:只能发"必须回复某条消息才生效"且学熟 (needs_reply=1 / needs_admin=0 / status=ready)的命令,且与 admi | pipeline/tools/bot-delegation.ts |
-| social | `MULTI_AGENT_CHAT_SPECIALISTS` | true | None | chat 路径也跑记忆员+人设员+导演(direct 闲聊也带 grounding,多走 agentic、多吃 token; 嫌延迟可关)。研究员/核查/Critic 仍只在 lookup/deep。 | pipeline/multiagent/orchestrator.ts |
-| social | `MULTI_AGENT_CHECKER_ENABLED` | true | None | Phase 3 核查员:核查研究员产出(lookup + deep 路径跑,有研究员素材才跑)。 | pipeline/multiagent/orchestrator.ts |
-| social | `MULTI_AGENT_CONTEXT_DIGEST_ENABLED` | true | None | 上下文理解专家:忙群(最近消息数 ≥ 阈值)先把最近 N 条 digest 成"现在在聊啥" 给写手,降写手 prompt 噪音 + 多吃一次 token。全路由并行。 | pipeline/multiagent/orchestrator.ts |
-| social | `MULTI_AGENT_CRITIC_ENABLED` | true | None | Phase 4 Critic:草稿二审,不行回炉(deep 总是跑;lookup 默认关)。回炉轮数上限。 | pipeline/multiagent/orchestrator.ts |
-| social | `MULTI_AGENT_DIRECTOR_ENABLED` | true | None | 导演专家(写手前):读上下文+念头,产出"情绪/姿态/切入点"块喂写手。全路由并行。 | pipeline/multiagent/orchestrator.ts |
-| social | `MULTI_AGENT_ENABLED` | true | None | ── Multi-Agent 协调(Orchestrator + 专家 + Writer)── 把"一个 agent 拿所有工具"拆成"几个专职专家并行 + Writer 收口"。 Router 复用 judge.replyPath(direct→chat 跳过专家,planned→lookup/d | pipeline/multiagent/flags.ts |
-| social | `MULTI_AGENT_MEMORY_ENABLED` | true | None | Phase 2 记忆员:agentic RECALL(语义记忆检索)专家,与研究员并行 fan-out。 | pipeline/multiagent/orchestrator.ts |
-| social | `MULTI_AGENT_PERSONA_CRITIC_ENABLED` | true | None | 人设一致性 Critic:每条回复都查"有没有叫错主人/破人设/破关系",有问题回炉 1 次。 跟深度 Critic(查事实/跑题)分工:这个专攻人设/关系,全路由跑。 | pipeline/multiagent/orchestrator.ts |
-| social | `MULTI_AGENT_PERSONA_ENABLED` | true | None | Phase 5 人设/关系专家:QUERY_PERSON_PROFILE + FETCH_HISTORY,搞清"在跟谁说、 该用什么语气"。chat 路径也跑(默认),lookup/deep 并行 fan-out。 | pipeline/multiagent/orchestrator.ts |
 | social | `REALTIME_LEARN_ENABLED` | true | None | 实时学习:每条回复后异步抽"这轮聊了啥/跟此人关系有没有变化"写 episode + 关系。 替代部分批量 cron,记忆更鲜活。fire-and-forget,不阻塞回复。 | subagent/host-api.ts, tracking/realtime-learn.ts |
-| social | `WRITER_SELECTOR_ENABLED` | true | None |  | pipeline/multiagent/orchestrator.ts |
-| timing | `HEART_LLM_FAIL_KEEP_ADDRESSED` | true | None | 心流 LLM 失败时的**保句闸**（2026-09-21 新增的前置功能）。  实测：`heart LLM failed, fail-closed pass` 在日志里 1867 次，占全部心流 裁决（7443 次）的 25%；失败原因 64% 是 "All labels exhausted"（整 | pipeline/heart/decision.ts |
 | timing | `TIMING_GATE_LLM_ENABLED` | true | None | gate 的 LLM 分支开关。false = 所有确定性层原样保留，走到 LLM 之前直接 continue。 实测依据：324 次调用 199 次解析失败(61%)，成功里 124/125 是 no_action （理由清一色同一条规则的改写）。token 占比仅 ~0.2%，省 token 不 | pipeline/timing/gate.ts |
 | timing | `TRENCH_ENVELOPE_ACTIVITY_SCALED` | true | None | 突发上限按群活跃度缩放。对应用户原话："日常都有点过高频率，只有在群友 活跃度高的时候高活跃"。此前上限是扁平常量——冷清群和热聊群共用一个天花板， 于是 Quiet 群里 bot 照样能每小时主动插 20 次。  缩放用宿主**本来就在测**的 xxb:activity:{chatId}（每条入站 | nyatos/envelope.ts |
-| turn | `META_HEART_ENABLED` | true | None | Nyat Trench Phase 1：Meta heart（meta/heart-adapter.ts）的旁路开关。 它实测是实际做抑制的那层（12,009 次判定只放行 7.7%）；影子想 speak 85.6%。 false = 旁路它的 allow/silence，消息按既有 layer 分 | index.ts |
-| turn | `TURN_MULTI_ANCHOR_ENABLED` | true | None | 多锚点:burst 按"发送者"分组,每组各自 judge→reply(flat 群里"线程"≈"人")。 治"只回最后一条→像回错人":每人各自回,reply_to 自然指向那个人。单人 burst(groups.size===1)走原单锚点逻辑,零回归。 | pipeline/turn/actor.ts |
-| turn | `TURN_WAIT_PER_PERSON` | true | None | per-person WAIT 抑制:wait 只抑制触发者集合(waitTriggerUids)的后续,别人 照常进多锚点 judge。心流 wait 本意就是"等TA说完",抑制整群是过度抑制。 同回合多人触发 wait → 都进集合,都被抑制(L1)。 | pipeline/turn/actor.ts |
 
-## 关着的布尔旗标（205 个）
+## 关着的布尔旗标（200 个）
 
 | 段 | flag | 默认 | 来源值 | 是什么（注释摘要） |
 |---|---|---|---|---|
 | ai | `AI_WORKLOAD_BUDGET_ENABLED` | false | — | Atomic expiring leases reserve at least one slot for user-facing calls. Off preserves the legacy admission policy; heartbeat tasks supply background c |
 | ai | `JEV_ENABLED` | false | — |  |
+| ai | `SMART_GROUP_AUTO_ASSIGN` | false | — |  |
+| ai | `SMART_GROUP_ENABLED` | false | — | Smart Group routing — parsed here so every caller sees the same validated config. |
 | cognition | `CONNECTIVITY_TRACKING_ENABLED` | false | — | ── AGI Level 6 Phase 14: 反向阀门 L7 ─────────────────────────────── 连接率埋点(新核心指标)+ 私聊风险分档。初期只记录不改行为。 |
 | cognition | `DREAM_CONSOLIDATE_ENABLED` | false | — | ── AGI Level 5 Phase 2: Dreaming 整合 ─────────────────────────────── 每周一次语义合并冗余/冲突经验(MindMemOS dreaming)。走 judge 链。 |
 | cognition | `EXPERIENCE_SHARE_ENABLED` | false | — | ── AGI Level 5 Phase 5: 多智能体安全共享 ───────────────────────────── 只有 verified=1(已证实)的经验可跨 bot 共享;未验证/可疑仅本 bot 用。 |
@@ -135,21 +120,20 @@
 | cognition | `TOM_STATE_ENABLED` | false | — | ── AGI Level 5 Phase 10: ToM 心智状态层 ───────────────────────────── 回复前先想「对方想要什么/什么情绪/期待什么反应」,白捡的策略性收益。 |
 | cognition | `WORLD_STATE_ENABLED` | false | — | ── AGI Level 5 Phase 6: 轻量世界状态 ──────────────────────────────── 对象中心实体(person/project/topic)持续维护,goal check 开工前注入上下文。 |
 | core | `AGENCY_CODEACT_TRANSPORT_ENABLED` | false | — | Explicit authority-only CodeAct queue binding. Shadow/advisory/canary keep the legacy host path; authority rejects instead of silently bypassing it. |
-| core | `AGENCY_LEGACY_REPLY_OBSERVATION_ENABLED` | false | — | Record successful legacy Reply deliveries as observed Agency outcomes. This never dispatches or sends; keep it opt-in until the ledger is sized. |
 | core | `AGENCY_REPLY_TRANSPORT_ENABLED` | false | — | Explicit authority-only Reply text binding. Authority failures never fall back to legacy sender.sendDirect; keep the rollout opt-in. |
 | core | `AGENCY_WAIT_TRANSPORT_ENABLED` | false | — | Explicit authority-only wait/timing binding. Authority failures never fall back to direct transitionToWait; keep the rollout opt-in. |
+| core | `BEHAVIOR_EVOLUTION_ENABLED` | false | — | Evidence-gated behavior evolution (AGI capability 2). Model proposals are recorded only; publishing still needs host receipts, held-out replay and a h |
 | core | `COGNITIVE_CONTINUITY_ENABLED` | false | — | Event-backed mission/process continuity. It only emits durable wake and checkpoint records; tools and Telegram side effects still need a separate host |
 | core | `COGNITIVE_KERNEL_ENABLED` | false | — | Event-sourced NyatOS kernel shadow. It records one trigger/frame/action chain but does not replace the legacy sender until a canary opts in. |
 | core | `COGNITIVE_KERNEL_RECOVERY_ENABLED` | false | — | Close kernel actions whose dispatch budget expired after a crash. It only writes terminal `interrupted` outcomes; it never re-sends a message. |
 | core | `COGNITIVE_PROCESS_RUNTIME_ENABLED` | false | — | Host-side process wake execution. It only projects recent metadata and checkpoints durable wakes; it does not grant authority or call an LLM. |
+| core | `COGNITIVE_RECEIPTS_ENABLED` | false | — | Unified cognitive receipts (AGI capability 1). Shadow-writes terminal action/delivery/silence receipts keyed by one root correlation. Default OFF; emp |
 | core | `COGNITIVE_ROUTING_BEHAVIOR_ENABLED` | false | — | Optional behavior rollout: deep Reply routes and signal-bearing background ticks may opt into the scoped workspace. Empty chat list means all chats; k |
 | core | `COGNITIVE_ROUTING_ENABLED` | false | — | Deterministic fast/deep/background routing telemetry. It is shadow-only until a later rollout explicitly consumes the decision for behavior. |
 | core | `COGNITIVE_WORKSPACE_V2_ENABLED` | false | — | Assemble the scoped cognitive workspace for legacy reply/Heart/Meta paths. Keep it opt-in until latency and prompt-budget measurements are available. |
-| core | `CORE_BELIEF_VIEW_ENABLED` | false | — | ── Core v2 Phase 0: Belief View + 黑板 ACL + L2 permission gate ── 全部默认 OFF。Phase 0 是纯地基（新表+纯函数），不接任何主路径， 开了也只影响 eval harness 和未来的 graylist 群。 |
-| core | `CORE_BLACKBOARD_ENABLED` | false | — |  |
-| core | `CORE_BLACKBOARD_OBSERVATIONS_ENABLED` | false | — | L0 每消息留痕（core_blackboard kind='observation'）。 2026-09-18 起默认 OFF：该 kind 没有任何读取方（`visibleToL1` 从未被调用）， 开着只会让 core_blackboard 累积无人消费的行。等真正的读取方落地再开。 |
-| core | `CORE_PERMISSION_GATE_ENABLED` | false | — |  |
+| core | `CORE_BLACKBOARD_ENABLED` | false | — | ── Core 黑板 ── cognitive-workspace 与 Agency intent adapter 仍读取黑板，保留存储总闸。 |
 | core | `SOCIAL_ACT_SHADOW_ENABLED` | false | — | Phase 1 SocialAct shadow: records the legacy judge's action contract only. It never sends, changes reply selection, or stores message text. Empty chat |
+| core | `SOCIAL_DUAL_CORE_ENABLED` | false | — | Conversation Field + SocialAct dual-core reply router (AGI capability 3). Default OFF; empty chat list = all chats once explicitly enabled. |
 | core | `SOCIAL_PREDICTION_ENABLED` | false | — | Metadata-only group interaction expectations and host-observed social prediction error. It never changes reply selection; keep rollout opt-in. |
 | core | `SYCOPHANCY_AUDIT_ENABLED` | false | — | 谄媚审计: 每周抽 200 条回复按五维打分,纯离线。 |
 | core | `WORLD_FACTS_ENABLED` | false | — | Record what Telegram reports about a chat (title/type/username/description) as host-observable world facts. This is the missing producer for `world_ch |
@@ -176,11 +160,12 @@
 | infra | `ALLOWLIST_BOT_FLOW_ENABLED` | false | false | Bot 对话流申请（2026-08-20 起替代 miniapp 提交）：申请人私聊 bot 报群 ID/@username， bot 调 allowlist.apply 自动审核——申请人须为目标群 creator/administrator 才允许 AI 通过即启用（身份经 getChatMem |
 | infra | `ALLOWLIST_DEFAULT_ENABLE_AFTER_APPROVE` | false | false |  |
 | infra | `ALLOWLIST_ENABLED` | false | false | Allowlist |
-| infra | `ALLOWLIST_REVIEW_ON_JOIN` | false | false | bot 被拉进群 → 立即自动跑一遍 AI 审核（不等申请）。拉群人是群管理才可自动启用。 |
+| infra | `ALLOWLIST_REVIEW_ON_JOIN` | false | false | bot 被拉进群 → 立即自动跑一遍 AI 审核（不等申请）。拉群人是群管理才可自动启用。 独立于 ALLOWLIST_ENABLED：自动审核/备案不启用群访问门控。 |
 | infra | `AUDIO_TRANSCRIBE_ENABLED` | false | — | 语音/音频转写:默认关。所有 input_audio 供应商当前在本环境均不可用 (qwen-omni 密钥失效、gemini 无许可、gpt-4o-audio 受 Codex 账号限制)。 关 → describeAudio 直接返回中性占位,不发那通注定失败的调用。 接上可用 audio 模型后 |
 | infra | `DURABLE_CRON_ENABLED` | false | false | Durable occurrences and conservative recovery; enable only with migrations applied. |
 | infra | `DURABLE_INGRESS_ENABLED` | false | false | Roll out after migration; stores complete accepted input and unstarted QQ batches. |
-| infra | `JUDGE_KNOWLEDGE_ENABLED` | false | — |  |
+| infra | `INBOX_RETENTION_ENABLED` | false | false | Terminal payload archival is opt-in; unresolved and never-started input is never pruned. |
+| infra | `MODS_SYSTEM_ENABLED` | false | false | Mods unify data-only skills and MCP servers. Legacy plugin flags remain compatible. |
 | infra | `NYATDB_DUAL_WRITE` | false | — |  |
 | infra | `NYATDB_ENABLED` | false | — | NyatDB — NyatBot-only embedded engine (MemTable+WAL+zstd). Default off. |
 | infra | `NYATDB_NATIVE` | false | — |  |
@@ -191,10 +176,12 @@
 | infra | `ONEBOT_MEDIA_ENABLED` | false | false |  |
 | infra | `OUTCOME_TRACKING_ENABLED` | false | false | Tracking |
 | infra | `PDF_VISION_ENABLED` | false | — | PDF 识别:同理默认关。当前 vision 路由实际落到 GPT(sub2gpt54mini), 读不了 PDF base64,这通调用必败。gemini/PDF-capable vision 恢复后置 true。 |
-| infra | `PLUGIN_MARKETPLACE_ENABLED` | false | false | Public catalog is independent from local plugin administration. Submissions are published only after deterministic + AI review and owner approval. |
-| infra | `PLUGIN_SYSTEM_ENABLED` | false | false | Plugin market is opt-in. Installed bundles are data-only JSON under PLUGIN_STATE_DIR. |
+| infra | `PLUGIN_MARKETPLACE_ENABLED` | false | false | Private, self-hosted mod catalog. Imports are admin-only and published only after deterministic + AI review and owner approval; nothing is uploaded to |
+| infra | `PLUGIN_SYSTEM_ENABLED` | false | false |  |
 | infra | `QQ_ASSIGNMENTS_ENABLED` | false | false | Explicit owner-confirmed group work is off until its migration and rollout are reviewed. |
 | infra | `READINESS_ENABLED` | false | false | Host-level observation (no chat action); opt in when using the A/B controller. |
+| infra | `SQLITE_AUTHORITY_LOCK_ENABLED` | false | — | correctness guard: only one process may open the authority database for writing. |
+| infra | `SQLITE_WAL_CHECKPOINT_ENABLED` | false | — | periodic passive WAL checkpoint; safe to run while the bot is serving. |
 | infra | `UPDATE_REQUESTS_ENABLED` | false | false | Opt-in host mailbox; only the independent controller may activate a release. |
 | infra | `VERIFY_ENABLED` | false | — | Join verification |
 | judge | `JUDGE_SUBSTRATE_ENABLED` | false | — | ── 定型判断基座 src/ai/judge-substrate.ts ─────────────────────── bot 每天 ~45M token 大多花在"换回一个小决定"（gate 三选一、heart 说/等/不说、 shadow、judge）。这里把这类判断收敛到一个可插拔基座：typ |
@@ -217,8 +204,6 @@
 | life | `SLEEP_SCHEDULE_ENABLED` | false | — | ── Sleep schedule(硬作息门):到点真睡觉,睡觉不闲聊,指令照常 ── 直接交互(@/回 bot/私聊)走升级式吵醒,主人必醒;作息表沿用 life-state 的 date-seeded daySchedule(起床 07:00-08:30 / 入睡 23:30-01:00) |
 | life | `TTS_ENABLED` | false | — | ── TTS voice messages (edge-tts, free local Python) ── 把短回复概率性转成语音发送(适合短促亲昵/深夜私聊/情绪强烈的回复)。 edge-tts 生成 MP3 → ffmpeg 转 OGG/Opus(Telegram 语音消息要求 OggS+Op |
 | memory | `CACHE_WARMUP_ENABLED` | false | — | 优化:缓存预热——定时拿静态 system 前缀 ping 回复模型,保持 DeepSeek 前缀缓存热(默认关)。 |
-| memory | `FLOOR_ENABLED` | false | — | H1.1 floor/addressee 三档（默认 OFF，OFF = 老路零变化）。 开后：ambient/not_me 先记 floor_decisions 再按规则短路，to_me 才进 judge。 |
-| memory | `JUDGE_PROACTIVE_ENABLED` | false | false | ── Proactive Engagement (Stage B) ── |
 | memory | `MEMORY_CROSS_CONTEXT_ENABLED` | false | — | 机制4 跨上下文记忆召回:per-uid 旁路检索(不锁 chatId),返回强制过 visibility scrub(默认带 public + 非私密来源 contextual,private 一律剔除)。 **必须** MEMORY_VISIBILITY_ENABLED 也开才生效(fail-c |
 | memory | `MEMORY_DEDUP_ENABLED` | false | — | 写入侧近重复合并:命中已有近邻时不新增点,改为顶高它的 ref_count (「这件事又被说了一次」语义上是强化,不是复制)。压制「哈哈哈」「+1」这类刷屏。 **阈值必须在换完嵌入模型之后标定** —— 旧的英文单语模型下中文相似度普遍虚高 (无关句对都有 0.72),0.93 在旧向量空间里会命 |
 | memory | `MEMORY_HYBRID_ENABLED` | false | — | 混合检索:向量召回 + FTS5 BM25 词法召回,按 RRF(名次融合)合并。 384 维小模型对专有名词/群内黑话/型号天然弱(jargon-miner 挖的正是这类词), BM25 补的就是这一块。关闭时完全走旧的纯向量路径。默认关。 |
@@ -236,7 +221,10 @@
 | memory | `TOPIC_REGISTRY_ENABLED` | false | — | 话题生命周期注册表(借鉴 CGM Topic Registry):cron 抽取各群当前话题 + 注入「当前话题」。默认关。 |
 | meta | `AGENT_LOOP_ENABLED` | false | — | 长时间 Agent 循环：分段续跑 + checkpoint + 上下文压缩。默认关，灰度开。 |
 | meta | `BACKGROUND_PUBLICATION_ENABLED` | false | false | Separate background checking from evidence-gated publication; explicit rollout. |
+| meta | `CODEACT_DEADLINE_ENABLED` | false | — | S03：CodeAct 任务 deadline 总开关。默认 OFF：先灰度验证首条 ACK / 单轮 / 总预算 不会误伤长任务（尤其是 AGENT_LOOP_ENABLED 的分段任务）。 |
+| meta | `CODEACT_GUEST_POOL_ENABLED` | false | — | S02：有界 CodeAct guest 池。默认 OFF：保持单 guest FIFO 行为不变； 开启后最多 CODEACT_GUEST_POOL_SIZE 个隔离 guest 并发，等待队列上限 CODEACT_GUEST_POOL_MAX_WAITING，teardown 未确认时整池 fa |
 | meta | `CODEACT_ISOLATION_ENABLED` | false | — | Generated JavaScript never falls back to execution in the bot process. |
+| meta | `CODEACT_TIMEOUT_RECOVERY_ENABLED` | false | — | 任务总 deadline 到点后是否允许把已有进度存 checkpoint 再续跑；默认 OFF。 |
 | meta | `DEBT_AUTO_MATCH_ENABLED` | false | — | Durable cognitive event projection is safe to run without authority; debt creation remains a separate opt-in until its false-positive rate is known. |
 | meta | `DEBT_SEMANTIC_MATCH_ENABLED` | false | — | Optional host-owned semantic ranking after deterministic debt matching. It never resolves debt and is deliberately off until cost/quality is measured. |
 | meta | `DEBT_SWEEP_ENABLED` | false | — | （TASK_PROGRESS_CODEACT_ENABLED / TASK_PROGRESS_RESEARCH_ENABLED 2026-09-21 删除： 两个都默认 true 而全仓库无一处读取。task-progress.ts 只读 TASK_PROGRESS_ENABLED， 这两个"按任务 |
@@ -244,35 +232,33 @@
 | meta | `DREAMING_ENABLED` | false | — |  |
 | meta | `GROUNDING_ENABLED` | false | — |  |
 | meta | `GROUP_NORMS_AUTO_UPDATE_ENABLED` | false | — | LLM group-norm proposals do not mutate the durable hypothesis by default; verified host evidence uses the separate evidence-gated updater. |
+| meta | `META_BUSY_REQUEUE_BATCH_ENABLED` | false | false | Busy 重排使用一次 MGET 和一次 Redis pipeline；最终 flush 仍复核 answered。默认关。 |
 | meta | `META_DEFER_ENABLED` | false | — |  |
 | meta | `META_DISPATCH_GATE_ENABLED` | false | — |  |
 | meta | `META_INJECT_LEARNED_ENABLED` | false | — |  |
-| meta | `META_PENDING_INTENT_ENABLED` | false | false | Host-owned sender/thread lanes and fixed draft revisions; opt-in rollout. |
-| meta | `META_QQ_MENTION_HEART_ENABLED` | false | false |  |
-| meta | `META_SUBAGENT_ENABLED` | false | — | ── Meta + Subagent (CyberGroupmate-shaped orchestration inside nyatbot) ── 默认关。开启后灰名单群走 Attention→Meta→dispatch→CodeAct Subagent→callback, 不再走 BullMQ  |
+| meta | `META_PASSIVE_COALESCE_BOUNDED_ENABLED` | false | false | 被动消息使用固定 quiet window，并从第一条等待起设置硬上限。默认关。 |
+| meta | `META_PENDING_INTENT_ENABLED` | false | false | ── Meta + Subagent (sole chat runtime) ── Host-owned sender/thread lanes and fixed draft revisions; opt-in rollout. |
+| meta | `META_SESSION_CONCURRENCY_ENABLED` | false | false | 跨聊天 Meta session 有界并发；同聊天仍由进程内队列严格串行。默认关。 |
+| meta | `META_TIMING_DECISION_OWNER_ENABLED` | false | false | Timing Gate 只在 dispatch 前裁决一次；开启后 ingress/wait 重放不再抢先否决。默认关，保留旧灰度路径。 |
 | meta | `POST_TASK_WINDOW_ENABLED` | false | — |  |
 | meta | `PROMISE_LOOP_ENABLED` | false | — |  |
 | meta | `RELATIONSHIP_PROFILE_TRIM_ENABLED` | false | — |  |
 | meta | `RELATIONSHIP_QUANT_ENABLED` | false | — |  |
-| self | `DEEP_THINK_ENABLED` | false | — | 「深想」:群里 @bot / 回复 bot 的**硬技术问题**,正常回复照常,同时后台丢给 mundo 深推理,想好了补发一条「我仔细想了下:…」。只对直接问 + 廉价判定为硬技术 的触发(低频),失败/回退/空则不补发(静默)。默认关;依赖 MUNDO_ENABLED。 |
 | self | `GOAL_CLOSE_OBSERVE_ENABLED` | false | — | goal 的「待关闭」观察期（默认关）：证据门要 assessment=verified 才能关 goal，但 goal 检查任务 多半不发消息、没有 Echo 可观测，于是模型说「已完成」goal 也永远 active，占着名额 （54 次 max active reached）。开启后：声称完成 |
-| self | `MOOD_TUNE_ENABLED` | false | — | 心情/精力 → humanizer 参数调制 (Opus 评审: 随机性不该是 IID; 累/被怼时回复更短更敷衍, 心情好时更活泼)。合并序: 群风格 < mood-tune < 运营 override < ASI self-tune。 |
 | self | `MUNDO_ENABLED` | false | — | ── Mundo「难题攻坚」部门(可选,默认关)──────────────────────────────── 第三方自建端点上的深推理模型(qwen3.6/映射 Mundo AI),擅长硬算法/并发/调试, 但延迟高、极耗 token、可能空转、端点自签证书不稳定 —— 只适合离线非关键任务且  |
 | self | `OWN_HISTORY_RETRIEVAL_ENABLED` | false | — | 机制5: bot 自己的历史发言语义检索(Opus 评审: 翻旧账/自洽能力)。 检索本群与当前话题相关的自发言, 作为独立参考块注入(不进 merged)。 |
 | self | `RELATIONSHIP_ASYMMETRY_ENABLED` | false | — | 好感非对称动力学 (Opus 评审: 信任慢升快降 —— 伤害一次掉很多, 修复要几十次正交互)。开启后正 delta × UP(慢), 负 delta × DOWN(快)。 |
 | self | `SEND_LOG_FULL_TEXT` | false | — | round 206: host sendText 日志里附全文（不只是 80 字 preview）。  为什么值得一个 flag：round 204 量到全文不在日志里（parts 是分片数、 preview 截断），于是"前言不搭后语"只能拿 40 字做单边判断。 round 205 量过成本：只 |
+| self | `SEND_LOG_PREVIEW_ENABLED` | false | — | 日志正文诊断：默认 OFF，日志只写 textLen + textHash（前 12 位 sha256）。 开启后才附带 diagPreview（截断片段），用于需要人工核对措辞的受控排查。 独立于 SEND_LOG_FULL_TEXT：后者只控制 host sendText 的完整发送正文。 |
 | self | `STEPFUN_CONSUMER_ENABLED` | false | — | ── StepFun 配额消费引擎(用户选:滚动深反思)────────────────────────── 专用后台引擎:持续对全量群做大窗口深反思 + 跨上下文画像合并,把 8000M/月订阅 用起来(冲 ~100M/天)。默认关。日调用数 ≈ CALLS_PER_TICK × 1440(每分钟 |
 | self | `TIMING_GATE_FAIL_CLOSED` | false | — | P2-E 解析失败方向:true = fail-closed 按 no_action 处理(MaiBot 语义:宁可 沉默不插嘴;direct 已在上游 bypass;强债务转保护性 wait)。llm_call_failed (网络)仍 fail-open。与仓库约定一致:行为变化默认关,.env |
-| self | `TIMING_GATE_HISTORY_ENABLED` | false | — | P1-D gate 有状态化:把最近 5 次真实 LLM 决策注入 gate prompt(对齐 MaiBot gate 与 planner 共享历史、看得到自己过往节奏判断)。 |
-| self | `TIMING_WAIT_HINT_ENABLED` | false | — | P2-F wait 到点回访时注入 [等待结束] 提示(仅 TURN_WAIT_RESUME_ENABLED 路径)。 |
+| self | `TIMING_GATE_HISTORY_ENABLED` | false | — | （DEEP_THINK_ENABLED 2026-12-25 退役：唯一读者是已删除的 deep-think.ts。 不再把“深度思考”做成回复前旁路 LLM；需要深推理的任务走 CodeAct/MUNDO。） P1-D gate 有状态化:把最近 5 次真实 LLM 决策注入 gate promp |
 | self | `UNIFIED_TICK_ABSENT_USERS_ENABLED` | false | — | unified-tick 熟面孔缺席检测(Opus 评审: 主动消息要有理由—— "想起某人三天没出现")。开启后世界状态会带 absentUsers, 决策模型可选 remember_user 动作。 |
 | social | `BOT_CLASSIFIER_ENABLED` | false | — | 入站 bot 消息分类层(A 多bot共存 / D 降噪 / 命令学习 的共用地基)。 先 shadow:打标 + 日志,不改任何行为;精度够了再让 A/D 消费。 |
 | social | `BOT_COMMAND_LEARN_ENABLED` | false | — | ── 借力其他 bot(学其他 bot 的命令,需要时代发)── P1:观察学习每个 bot 的命令档案(怎么用/场景/needs_reply/needs_admin/output_type) |
 | social | `BOT_COMMAND_ROUTER_ENABLED` | false | — | 「调用路由」:@bot/回复bot 且意图明确匹配某条 ready 已学命令 → 专职廉价 LLM 判一次、 命中就代发(脱离主回复模型的选工具)。保守触发、安全闸全在 tryDelegateCommand。默认关; 依赖 BOT_DELEGATION_ENABLED。 |
 | social | `BOT_DELEGATION_ENABLED` | false | — | P2:成熟后真正代发命令(USE_BOT_COMMAND 工具)。默认关 —— 没学够/没开就只"教用户" |
 | social | `BOT_DENOISE_ENABLED` | false | — | D 选择性降噪:对 ad/verify/echo 类其他 bot 消息,跳过 judge/digest/学习 (保留进 ctx,不删)。依赖 BOT_CLASSIFIER_ENABLED 的 botClass。默认关。 |
-| social | `MULTI_AGENT_CRITIC_ON_LOOKUP` | false | — |  |
-| social | `MULTI_AGENT_ROUTE_CONVERGENCE_ENABLED` | false | — | Route-convergence experiment: for an explicit allowlist, direct/fast replies stop spawning chat specialists; deep/lookup keep only work justified by t |
 | social | `NETWORK_BURST_ENABLED` | false | — | C 网络事件 burst:群里集体喊"挂了/CF炸了/502"时冒一句。reactive,默认关。 |
 | social | `PEER_REACTION_ENABLED` | false | — | A 多 bot 共存:对会话型 bot(千雪)/带媒体结果的工具 bot(解析姬)做反应。 reactive、不走 judge,自带 chat-lock + per-peer fatigue + 作息门。默认关。 |
 | social | `PROACTIVE_COORDINATOR_ENABLED` | false | — | ── P2-A: 主动搭话统一调度 ── 防止 idle + proactive-scan 同时对同一群发消息；全局每群每小时上限 |
@@ -285,15 +271,15 @@
 | timing | `BELIEF_VERIFY_ENABLED` | false | — | 信念验证：消费 stale_belief 债务（world_change 产生），把被世界变化证伪的 信念标为 contradicted（getActiveBeliefs 已排除，不再进 prompt）。 此前三件套都在、互不相识：world-facts 产生事件 → projector 建债务 → |
 | timing | `ECHO_ENABLED` | false | — |  |
 | timing | `GROUNDING_CHECK_ENABLED` | false | — | （SEMANTIC_DUP_THRESHOLD 2026-09-21 删除：全仓库（src/scripts/packages/tests，含 .sh）无一处读取。semantic-dup.ts 的判定阈值是写死的 0.7，没读这个键） 接地性守卫：bot 断言一个聊天里没人提过、用户也没问的具体数字 |
-| timing | `HEART_COOLDOWN_AS_FACT` | false | — | 冷却作为"事实"交给模型，而不是静默丢弃。 旧行为把决定权从模型拿走，且 dispatch gate 还会再拦一次—— 而 heart 的 LLM 调用已经烧掉了（实测 6h 内 68 次 cooldown 短路发生在 heart 决定 reply 之后）。开=模型自己掂量；关=旧的静默丢弃。 |
-| timing | `HEART_DECIDES_TIMING` | false | — | heart 已经带事实做过时机判断（它自己就是 gate）→ 派发前不再重复过闸。 实测 6h 内 68 次 cooldown + 38 次 talk-value 短路发生在 heart 决定 reply 之后 = 那次 heart 调用白烧。开=模型自己控制；关=旧的双闸行为。 |
 | timing | `OPEN_THREADS_ENABLED` | false | — | 跨天的未了事：bot 答应过/在等的（"明天告诉你"），能像真人那样"对了，昨天你说那个…"。 与 scratchpad 的区别：那是 30 分钟工作记忆，这是跨天。只记**明确承诺**， 不做"记住所有对话"——那会变成让人出戏的机械回忆。 |
-| timing | `REPAIR_ENABLED` | false | — | 关系修复：把"我说了句没讨好的话、之后没再提"作为事实交给模型， 由它决定要不要回去说点什么。宿主只呈现，不代发、不自动道歉。 触发信号已存在（outcome.ts 的 explicit_negative / repair_loop → 'corrected'）， 但此前没有消费方（action-b |
-| timing | `REWARD_GATE_ENABLED` | false | — | 主动发言意愿闸（reward model）：主动开口前用一次便宜的 judge 判断 "现在发这句话合不合适"。原作者注释：取代扁平概率、针对主动 bot 的 头号失败模式（不合时宜地打断）。fail-OPEN：闸门故障绝不让 bot 变哑。 此前硬编码 true 但零调用方；2026-09-19  |
+| timing | `REWARD_GATE_ENABLED` | false | — | （REPAIR_ENABLED 2026-12-25 退役：唯一读者是已删除的 tracking/repair.ts。） 主动发言意愿闸（reward model）：主动开口前用一次便宜的 judge 判断 "现在发这句话合不合适"。原作者注释：取代扁平概率、针对主动 bot 的 头号失败模式（不合 |
 | timing | `ROOM_AWARENESS_ENABLED` | false | — |  |
 | timing | `SEMANTIC_DUP_ENABLED` | false | — | 语义重复守卫：bot 在同一任务里把同一个意思换个说法再发一遍（同义改写刷屏）。 字面 bigram Jaccard ≥0.85 的 anti-repeat 抓不到这种（实测相似度仅 0.13~0.27）， 所以这里用 TypeSafe System One (Jev) 问一个 Noul。仅在第 2 |
+| timing | `SEND_GUARD_LAYERED_ENABLED` | false | — | S07 发送前 guard 分层：拒绝时始终记录统一 reason/guard 指标（纯观测， 不改变发送行为）；开启后额外对灰度 chat 的 LLM guard 使用总 deadline 与 shadow 降级。默认 OFF，发送行为保持与改动前完全一致。 |
+| timing | `SEND_GUARD_LLM_SHADOW` | false | — | shadow 模式：LLM guard 仍执行并计量，但只记 shadow_blocked，不拦截发送。默认 OFF。 |
 | timing | `SEND_PACING_FACT_ENABLED` | false | — | sendText 回执带上"距上一条仅 N 秒"的事实注记，让模型自己意识到在连发/同义改写。 不拦截、不扣分——只给事实，改不改由 persona 决定（2026-09-19 困困问候连刷 6 条事件）。 |
 | timing | `SKILL_PRUNE_ENABLED` | false | — | 回收超期未验证的 skill 提案（proposed > 30d → rejected）。 prune.ts 自称"幂等，可定期跑"但零调用方；接在 skill-consolidate（写提案的地方）。 |
+| timing | `TELEGRAM_SHARD_CONCURRENCY_ENABLED` | false | — | S08 Telegram 分片：默认 OFF。首片永远单独先发以保首条 ACK；开启后灰度 chat 的其余分片按有界并发发送，失败即停止派发新分片，已确认分片按 partIndex 排序保留。 |
 | timing | `TIMING_GATE_ENABLED` | false | false | ── Timing Gate (MaiBot-style: debounce + state machine + LLM gate) ── 全局开关。关闭时所有 timing 模块退化为透传，行为等价于改造前。 |
 | timing | `TIMING_GATE_PRECHECK_ENABLED` | false | — | 确定性前置检查：烧 LLM 之前先判定"这条明显是群友之间在聊、与 bot 无关"。 依据 2026-09-18 实测：gate 的 LLM 分支 121/122 给出同一个 no_action， 理由全部命中 timing-gate.md 里那条显式规则（"群友彼此在聊 → 别硬挤"）。 保守设计 |
 | timing | `TRENCH_DEBT_ATTENTION_ENABLED` | false | — | 定向债 → 注意力权重（论文 §九·补六 实验 B）。默认关。 实测：债被 Frame 呈现但 0/28 进入选择。这一条把债接到**选择侧**：来自债主的消息 在注意力累加时获得 +DEBT_ATTENTION_BOOST 压力。宿主侧确定性加权，不改模型。 |
@@ -302,28 +288,22 @@
 | timing | `TRENCH_PUMP_ENABLED` | false | — |  |
 | timing | `TRENCH_SLEEP_PULSE_ENABLED` | false | — | Nyat Trench L0 × 睡眠：读到的但没法回的消息记成气压（0.5/条）。 此前这段积累完全不存在——睡眠时段消息进 pending 队列，醒来时 P=0， bot 像什么都没发生过。加上之后醒来后气压偏高 → 速率上限被 g(P) 抬高， 即"睡一觉错过一场对话，醒来头几句是密的"，之后 |
 | turn | `ANTI_REPEAT_ENABLED` | false | — | G13: 发送前反重复守卫（与自己最近消息相似度 > 阈值时带约束重生成一次）。 |
-| turn | `HEART_ENABLED` | false | — | G8/S13 心流:L0 未命中的被动群消息,judge L1/L2 + gate 合并为一次 带人格+自我状态的"心流判断"(reply/wait/pass)。1 次调用替代 1-3 次。 |
-| turn | `HEART_REFLECT_ENABLED` | false | — | 不改决策(act/path)、不换模型;失败/超时保底用原念头。只在 reply 轮加一次调用。默认关。 |
 | turn | `MTM_ENABLED` | false | — | ── 中期记忆(MaiBot 1.0.0 借鉴):ctx 滚出窗口前压缩成可引用摘要 ── |
-| turn | `PLANNER_AGENTIC_ENABLED` | false | — | ── Agentic planner（MaiBot 1.0.0 Maisaka 多轮 plan→act 借鉴）── 开了之后 planned 路径用 generateText({tools,maxSteps}) 原生工具循环, 工具结果回写 LLM 历史,可自适应换工具/重查;失败自动回退旧 JSO |
+| turn | `PLANNER_AGENTIC_ENABLED` | false | — | Turn Actor 已退役：Meta 是唯一会话运行时，不再提供 actor 总开关或灰度名单。 （TURN_ABORT_ENABLED / TURN_INTERRUPT_MAX_CONSECUTIVE 2026-12-25 退役： Turn Actor 及其 abort-registry 已删除 |
 | turn | `SEND_IMAGE_TOOL_ENABLED` | false | — | SEND_IMAGE 工具(把上下文里的图转发出去,唯一有出站副作用的 agent 工具)。 |
-| turn | `TURN_ABORT_ENABLED` | false | — | G3: 新消息打断在飞生成并带新上下文重规划。 |
 | turn | `TURN_ACTION_PLANNER_ENABLED` | false | — | G2: 统一动作空间 planner（reply/react/sticker/silent/wait）。 |
-| turn | `TURN_ACTOR_ENABLED` | false | — | ── Turn Actor (MaiBot MaiSaka 式 per-chat 认知回合; docs/turn-actor/) ── 全部默认关闭。关闭时 ingress/pipeline 行为与改造前完全一致。 G1: per-chat 回合 actor。开启后消息进 xxb:pending:{ |
-| turn | `TURN_BURST_JUDGE_ENABLED` | false | — | G4: judge/gate/reply 以整个 burst 为决策单元（而非只看最后一条）。 |
-| turn | `TURN_EXEC_LOCK_ENABLED` | false | — | G12 执行期互斥:runChatTurn 入口 per-chat Redis 锁,堵死"多生产者并发 scheduleTurn 造出双回合 → registerGeneration supersede 互杀 → replan 预算白烧"的竞态(2026-07-04 诊断:毫秒级成对 replann |
-| turn | `TURN_FOCUS_ENABLED` | false | — | G9: per-chat focus/能量标量（调制判断门槛、防抖、打字节奏）。 |
-| turn | `TURN_GATE_DEFER_COOLDOWN` | false | — | （TURN_UNIFIED_DECISION_ENABLED 2026-09-21 删除：全仓库（src/scripts/packages/tests，含 .sh）无一处读取。注释说"留着防 .env 报错"，但 zod 对未知键是剥离不是报错，那个理由不成立） gate no_action 冷却语 |
+| turn | `TURN_FOCUS_ENABLED` | false | — | （TURN_SELF_FOLLOWUP_ENABLED / TURN_SELF_FOLLOWUP_MAX 2026-12-25 退役： Turn Actor 的 self-continue.ts 已删除。） G9: per-chat focus/能量标量（调制判断门槛、防抖、打字节奏）。 |
+| turn | `TURN_GATE_DEFER_COOLDOWN` | false | — | Heart 已退役：被动消息只保留物理节奏闸，内容判断交给 Meta Session/CodeAct。 （TURN_UNIFIED_DECISION_ENABLED 2026-09-21 删除：全仓库（src/scripts/packages/tests，含 .sh）无一处读取。注释说"留着防 .e |
 | turn | `TURN_PROACTIVE_ENABLED` | false | — | G11: idle/proactive cron 经 turn actor 走完整人格管线。 |
-| turn | `TURN_SELF_FOLLOWUP_ENABLED` | false | — | G6: 发完后自我接话（"对了…"/补贴纸），新用户消息立即终止。 |
-| turn | `TURN_UNANSWERED_REVISIT_ENABLED` | false | — | G7: 回访最近未回应的消息（注入 ≤2 条候选目标）。 |
-| turn | `TURN_WAIT_RESUME_ENABLED` | false | — | G5: wait 到期后带锚点重入回复路径（而非只解除屏蔽）。 |
+| turn | `TURN_WAIT_PER_PERSON` | false | — | per-person WAIT 抑制:wait 只抑制触发者集合(waitTriggerUids)的后续,别人 照常进多锚点 judge。心流 wait 本意就是"等TA说完",抑制整群是过度抑制。 同回合多人触发 wait → 都进集合,都被抑制(L1)。 |
 
-## 非布尔参数（333 个）
+## 非布尔参数（319 个）
 
 | 段 | key | 默认 | 来源值 | 是什么（注释摘要） |
 |---|---|---|---|---|
+| ai | `AI_CALL_DEADLINE_MS` | 0 | — | S06：一条 callWithFallback 逻辑调用的总墙钟上限（ms）。 0 = 关闭（默认，保持既有行为）：每个 per-attempt timeout 独立叠加， 3 跳 × 20s 的尾延迟不可控。>0 时到点整条调用以 AI_ |
 | ai | `AI_INFLIGHT_WAIT_MAX_SEC` | 20 | 20 | reply 链被在飞上限挡下时，最长排队等待（秒，允许小数方便测试）。 在飞挡下不是 provider 故障——占坑的请求跑完就放，所以回复链宁可排队 顺延几秒也不能把用户回复直接丢掉（见 src/ai/fallback.ts 的排队顺延） |
+| ai | `AI_MAX_ATTEMPTS_PER_CALL` | 0 | — | S06：一条逻辑调用最多真实发起的 provider 请求数（含 hedge 那一跳）。 0 = 不限制（默认，保持既有行为）；= 1 时自动禁用 hedge。 |
 | ai | `AI_MAX_BACKGROUND_INFLIGHT_PER_MODEL` | 1 | — |  |
 | ai | `AI_MAX_INFLIGHT_PER_MODEL` | 2 | — | round 198：**每个 model 的在飞上限**（并发限流的原子那一半）。  已验证的根因：1275 次 concurrent-limit 报错里，**178 次是「同一秒内同一个 label 被打多次」**。一条串行链不可能在同一 |
 | ai | `JEV_API_KEY` | '' | — | relay 的 bearer key。默认空；真值只在 .env。 |
@@ -333,13 +313,15 @@
 | ai | `JEV_MIN_CONFIDENCE` | 0.6 | — | 接受一个 choice 答案的最低置信度。低于它 → 当作"没把握"，交给原 LLM judge 兜底（大模型可能直接判对）——绝不用一个低置信的结构化答案去驱动代发动作。 0..1，confident 的判定实测常接近 1，0.6 挡住的 |
 | ai | `JEV_MODEL` | 'jev-1.13' | — | 模型名。relay 的 /v1/models 里出现过 jev-1.13（owned_by: relay）。 |
 | ai | `JEV_TIMEOUT_MS` | 4000 | — | 单次调用超时(ms)。实测这条 relay 的 systemone 在 1.5–2.9s；官方宣称 ~100ms 但 这条镜像到不了。留 4s 余量给抖动，又压在 command-router 那条 8s per-attempt 预算之内— |
+| ai | `SMART_GROUP_RR_INTERVAL_SEC` | 300 | — |  |
+| ai | `SMART_GROUP_STRATEGY` | 'best-latency' | — |  |
+| ai | `SMART_GROUP_WINDOW` | 10 | — |  |
 | cognition | `DISTILL_USAGE` | 'summarize' | — | ── AGI Level 4 P4-A: 经验沉淀（常驻）───────────────────────────────── 任务终态复盘蒸馏成 episode + 可复用经验；开工前按 contentDirection 检索相关经验注入  |
 | cognition | `DREAM_CONSOLIDATE_USAGE` | 'judge' | — |  |
 | cognition | `EXPERIENCE_VERIFY_MIN_SUCCESS` | 2 | — |  |
 | cognition | `GROUP_NORMS_INFER_USAGE` | 'judge' | — |  |
 | cognition | `GROUP_NORMS_TTL_HOURS` | 6 | — |  |
 | cognition | `HOBBY_DISTILL_USAGE` | 'summarize' | — |  |
-| cognition | `LOOP_POLICY_MAX` | 5 | — |  |
 | cognition | `PROACTIVE_ACTIVATED_AT_SEC` | 0 | — | 迁移后的主动动作只面向此时间之后有真人发言的会话；0 保持旧部署行为。 固定首次启用的 epoch，不随进程重启更新；消息原始时间以秒为单位。 |
 | cognition | `RECALL_MAX_EXPERIENCE` | 3 | — |  |
 | cognition | `SKILL_CONSOLIDATE_USAGE` | 'judge' | — |  |
@@ -350,17 +332,18 @@
 | core | `AGENCY_CANARY_CHAT_IDS` |  | — |  |
 | core | `AGENCY_MAX_LLM_CALLS` | 2 | — |  |
 | core | `AGENCY_MAX_TOOL_CALLS` | 8 | — |  |
-| core | `AGENCY_RUNTIME_MODE` | 'shadow' | — | Host-owned Agency rollout mode. The default keeps Core proposals observable without allowing them to dispatch adapters o |
+| core | `AGENCY_RUNTIME_MODE` | 'shadow' | — | Host-owned Agency rollout mode. The default keeps Agency runs observable without allowing them to dispatch adapters or c |
+| core | `BEHAVIOR_EVOLUTION_CHAT_IDS` |  | — |  |
 | core | `BELIEF_TTL_DEFAULT_SEC` | 7776000 | — |  |
-| core | `BELIEF_VIEW_INJECT_MAX` | 4 | — | Belief View 注入 prompt 的预算（Phase 2 才用，Phase 0 只定义） |
 | core | `BEST_OF_N_BASE` | 1 | — | ── AGI Level 6 Phase 15: 小模型增强 ──────────────────────────────── best-of-N 采样基数(按难度翻倍)。verifier 用 judge usage 打分选最优。 |
 | core | `COGNITIVE_CONTINUITY_INTERVAL_SEC` | 60 | — |  |
 | core | `COGNITIVE_KERNEL_CHAT_IDS` |  | — | Kernel shadow graylist. Empty = all chats once the flag is on; set a few internal chatIds so the first rollout stays mea |
+| core | `COGNITIVE_RECEIPTS_CHAT_IDS` |  | — |  |
 | core | `COGNITIVE_ROUTING_CHAT_IDS` |  | — |  |
 | core | `CORE_DRIVE_SATIATION_HALFLIFE_SEC` | 21600 | — | Phase 6：drive satiation 半衰期（秒，默认 6h，与 norms TTL 同量级）。 halflifeSec() 经 env() 读这里（Phase 6 前直读 process.env，已收敛）。 |
-| core | `CORE_V2_CHAT_IDS` | '' | — | 灰度群，逗号分隔。空 = 全量生效（与 TURN_ACTOR/MULTI_AGENT 一致）。 |
 | core | `MEMORY_STALE_AFTER_DAYS` | 90 | — |  |
 | core | `SOCIAL_ACT_SHADOW_CHAT_IDS` |  | — |  |
+| core | `SOCIAL_DUAL_CORE_CHAT_IDS` |  | — |  |
 | features | `ANTIAD_CHAT_IDS` | '' | — |  |
 | features | `BUSINESS_CONFIG_CHAT_IDS` | '' | — |  |
 | features | `CHANNEL_CHAT_DAILY_MAX` | 3 | 3 | 频道每日最多主动发帖数（上海日界）。 |
@@ -408,7 +391,6 @@
 | infra | `BOT_NICKNAMES` |  | &lt;redacted&gt; |  |
 | infra | `BOT_TOKEN` |  | &lt;redacted&gt; | Telegram |
 | infra | `BOT_USERNAME` | 'xxb_bot' | &lt;redacted&gt; |  |
-| infra | `CHANNEL_SOURCE_IDS` |  | — | Channel source IDs — channel posts from these channels are ingested into ChromaDB as knowledge |
 | infra | `CHANNEL_SOURCE_USERNAMES` |  | — | Public channel usernames to scrape (no admin needed, uses t.me/s/ web page) |
 | infra | `COMMON_API_KEY` |  | — |  |
 | infra | `CONTEXT_MAX_LENGTH` | 600 | 600 |  |
@@ -416,14 +398,13 @@
 | infra | `FETCH_WORKER_URL` |  | — |  |
 | infra | `FIRECRAWL_API_KEY` |  | — | Firecrawl 兜底:JS 重页面 / Cloudflare 验证页,免费路由(直连/Jina/本地绕过) 全失败后才落到这条付费路由。未配 KEY → 默认关,不发任何 Firecrawl 调用。 |
 | infra | `FIRECRAWL_API_URL` | 'https://api.firecrawl.dev' | — |  |
-| infra | `GEMINI_API_KEY` |  | — | Gemini 联网搜索(Google Search grounding,AI Studio key)。配 KEY 即为主搜索路由。 注:3.1-flash-lite 的 grounding 在免费 key 上 quota=0(需计费);2. |
-| infra | `GEMINI_SEARCH_MODEL` | 'gemini-2.5-flash-lite' | — |  |
-| infra | `GEMINI_SEARCH_PROXY` |  | — | 本机真实出口地区不支持 grounding(400 User location not supported);设代理只让 Gemini 搜索这一路走代理(其余流量直连,免得 Redis/Qdrant/Firecrawl 等本地连接被绕)。 |
 | infra | `GLOBAL_FETCH_PROXY` |  | — | KVM 等受限网络：设 GLOBAL_FETCH_PROXY 后，所有外网 fetch 经 undici ProxyAgent 走代理（Telegram Bot API / LLM / Gemini / web-fetch），本地地址自动直 |
 | infra | `HEDGE_DELAY_MS` | 2000 | 2000 | AI tuning |
 | infra | `HOST` | '0.0.0.0' | &lt;redacted&gt; |  |
+| infra | `INBOX_ARCHIVE_AFTER_MS` | 86_400_000 | 86400000 |  |
+| infra | `INBOX_ARCHIVE_MAX_ROWS` | 100_000 | 100000 |  |
+| infra | `INBOX_ARCHIVE_RETAIN_MS` | 2_592_000_000 | 2592000000 |  |
 | infra | `IP_QUALITY_API_URL` |  | — |  |
-| infra | `JUDGE_WINDOW_SIZE` | 10 | 10 |  |
 | infra | `KNOWLEDGE_BASE_DIR` | './data/knowledge' | — | Knowledge base (file-backed, PHP parity) |
 | infra | `KNOWLEDGE_CRON_CHAT_IDS` |  | — | Knowledge cron (cron_long_term.php parity) |
 | infra | `KNOWLEDGE_CRON_HASH_PATH` |  | — |  |
@@ -431,6 +412,7 @@
 | infra | `LOG_LEVEL` | 'info' | &lt;redacted&gt; |  |
 | infra | `MASTER_UID` | 0 | 0 | Business |
 | infra | `MASTER_UID_EXTRA` |  | — |  |
+| infra | `MODS_DIR` | './mods' | &lt;redacted&gt; |  |
 | infra | `NODE_ENV` | 'development' | &lt;redacted&gt; |  |
 | infra | `NYATDB_CHAT_RING_MAX` | 200 | — |  |
 | infra | `NYATDB_MAX_MESSAGES_PER_CHAT` | 5000 | — |  |
@@ -461,12 +443,13 @@
 | infra | `QDRANT_HOST` | '127.0.0.1' | — | Qdrant (vector memory) — zod-coerced; a non-numeric QDRANT_PORT now fails validation at startup instead of producing `po |
 | infra | `QDRANT_PORT` | 6333 | — |  |
 | infra | `QQ_ASSIGNMENT_GROUP_IDS` | '' | — |  |
-| infra | `QUEUE_CONCURRENCY` | 8 | 20 | Queue |
+| infra | `QUEUE_CONCURRENCY` | 8 | 8 | Queue |
 | infra | `RATE_LIMIT_PER_MIN` | 30 | 30 | Rate limiting |
 | infra | `REDIS_URL` | 'redis://127.0.0.1:6379/0' | &lt;redacted&gt; | Redis |
 | infra | `SEARXNG_URL` |  | — |  |
 | infra | `SKILLS_DIR` | './skills' | — | Tool System round 6（新 goal）：默认从仓库根的 \`./skills\` 读——那里随源码带着 4 个 **不需要 API key** 的例子（IP_GEO / GITHUB_REPO / CRYPTO_PRICE  |
 | infra | `SQLITE_PATH` | './data/xxb.db' | &lt;redacted&gt; | SQLite |
+| infra | `SQLITE_WAL_CHECKPOINT_INTERVAL_SEC` | 300 | — |  |
 | infra | `TIMER_API_URL` |  | — |  |
 | infra | `TIMER_CALLBACK_URL` |  | — |  |
 | infra | `UPDATE_CONTROL_CHAT_IDS` | '' | — |  |
@@ -522,7 +505,6 @@
 | life | `RESIDENT_STICKER_PACKS` |  | — | 常驻贴纸包(逗号分隔的贴纸包 set_name):作为 bot 主力贴纸,选择时占多数候选槽。 |
 | life | `SELF_HISTORY_INJECT_LIMIT` | 5 | &lt;redacted&gt; |  |
 | life | `SELF_HISTORY_WINDOW_DAYS` | 30 | &lt;redacted&gt; |  |
-| life | `SELF_HISTORY_WINDOW_MIN` | 45 | — | 心流看到的"近况"窗口（分钟）。只影响行为史事实块，不影响对某人的一致性注入。 |
 | life | `TS_WEBHOOK_URL` |  | — | Cutover (optional — only used by scripts/cutover.sh) |
 | life | `TTS_FFMPEG_PATH` | 'ffmpeg' | — |  |
 | life | `TTS_PYTHON_PATH` | 'python3' | — | Executable paths allow a private Python/ffmpeg runtime on older hosts. |
@@ -538,7 +520,6 @@
 | memory | `MEMORY_SENSITIVE_CHAT_IDS` |  | — | 始终视作私密的会话(逗号分隔 chatId;群为负数)。DM 始终私密，不受开关影响。 |
 | memory | `PROFILE_MERGE_CHAT_IDS` |  | — | 合并灰度群列表(逗号分隔 chatId,群为负数),空 = 对所有上下文生效。 |
 | memory | `PROFILE_MERGE_USAGE` | 'summarize' | — | 全局画像合并走哪个便宜模型 usage 路由。 |
-| memory | `REPLY_DIRECT_RECENT_WINDOW` | 30 | — | 优化:direct 模式只取最近 N 条(原 50)——砍掉不可缓存的上下文体积,降 token/延迟。 |
 | memory | `SLEEP_WAKE_WINDOW_MIN` | 20 | — |  |
 | memory | `SUBAGENT_MEMORY_CHAT_IDS` |  | — | 启用后的会话名单。空 = 全量;非空时仅列出的会话生效。 来源隔离始终由检索层强制执行,全量启用不授予跨平台或跨会话读取权。 |
 | memory | `SUBAGENT_MEMORY_MAX_CHARS` | 600 | — |  |
@@ -551,9 +532,15 @@
 | meta | `AGENT_TASK_SEND_BUDGET` | 6 | — | 单个任务**一共**最多发几条消息（跨段累计）。 2026-09-21 之前这个预算实际是"每段 6 条 × 10 段 = 60 条"——每段重建 host api 就把 textSent 归零了。实测 1555 个任务/2965 次投递， |
 | meta | `ARTIST_USAGE` | 'reply' | — | 画摊子（agent/artist.ts）的 AI usage 名：SVG 是代码活，默认跟 reply 主链。 |
 | meta | `CODEACT_CONCURRENCY` | 4 | — | CodeAct BullMQ / local pump 全局并发；同 chat 仍串行（Redis active lock）。 |
+| meta | `CODEACT_FIRST_ACK_DEADLINE_MS` | 15_000 | — | 首条 ACK 预期上限(ms)：超时只注入一次提醒并打点，不强制中断聊天。 |
+| meta | `CODEACT_GUEST_POOL_MAX_WAITING` | 16 | — |  |
+| meta | `CODEACT_GUEST_POOL_SIZE` | 2 | — |  |
 | meta | `CODEACT_ISOLATION_BWRAP_PATH` | '/usr/bin/bwrap' | — |  |
 | meta | `CODEACT_ISOLATION_RUNTIME_FILES` | '' | — | Exact comma-separated ELF library paths for the private Node runtime. |
+| meta | `CODEACT_TASK_DEADLINE_MS` | 180_000 | — | 任务总 deadline(ms)：封顶单轮与 guest 代码执行，到点可观测降级。 |
 | meta | `CODEACT_TIMEOUT_MS` | 30_000 | — | （CODEACT_MAX_TURNS 2026-09-21 删除：全仓库（src/scripts/packages/tests，含 .sh）无一处读取。每段轮数上限是 executor.ts 里写死的 30，不是这个 8） |
+| meta | `CODEACT_TIMEOUT_RECOVERY_MAX` | 1 | — | 单个任务因总 deadline 续跑的最多次数；0 = 不允许续跑。默认 1。 |
+| meta | `CODEACT_TURN_DEADLINE_MS` | 30_000 | — | 单轮 LLM 调用预算(ms)：传给 callWithFallback 的总 deadline（S06）。 |
 | meta | `CODEACT_USAGE` | 'reply' | — |  |
 | meta | `DEBT_SEMANTIC_MATCH_MAX_CANDIDATES` | 4 | — |  |
 | meta | `DEBT_SEMANTIC_MATCH_MIN_SCORE` | 0.72 | — |  |
@@ -562,19 +549,15 @@
 | meta | `DEBT_SWEEP_INTERVAL_MIN` | 30 | — |  |
 | meta | `DREAMING_CRON` | '17 19 * * *' | — | dreaming cron（UTC）。默认 19:17 UTC = 北京 03:17。 |
 | meta | `GROUNDING_USAGE` | 'judge' | — | grounding 搜索综合用的 AI usage 名（便宜快模型）。 |
-| meta | `META_ACTIVATED_AT_SEC` | 0 | — | Fixed rollout epoch; tasks/attention/callbacks created before it stay held. 0 fails closed when Meta is enabled; each re |
+| meta | `META_ACTIVATED_AT_SEC` | 0 | — | Fixed rollout epoch; tasks/attention/callbacks created before it stay held. 0 fails closed; each restoration must set it |
 | meta | `META_ATTENTION_TOP_N` | 8 | — | 单次 Meta flush 最多处理几个 attention 条目。 |
 | meta | `META_DIRECT_COALESCE_MAX_MS` | 2000 | 2000 | 开启短窗时，持续连发也最多等这么久（从第一条未处理消息计），不延长忙任务重排。 |
 | meta | `META_DIRECT_COALESCE_MS` | 0 | 0 | 私聊/@/回复 bot 的短连发合并窗，QQ/TG 共用。默认 0 保留原有快速响应。 |
-| meta | `META_HEART_REFRACTORY_MS` | 45_000 | — |  |
 | meta | `META_L0_COALESCE_MS` | 2800 | 2800 |  |
-| meta | `META_QQ_GROUP_COALESCE_MAX_MS` | 4000 | 4000 |  |
-| meta | `META_QQ_GROUP_COALESCE_MS` | 0 | 0 |  |
-| meta | `META_QQ_HEART_REFRACTORY_MS` | 0 | 0 |  |
-| meta | `META_SUBAGENT_CHAT_IDS` |  | — | 灰度 chatId 列表(逗号分隔)。空 = META_SUBAGENT_ENABLED 时对所有 chat 生效。 |
-| meta | `META_TG_GROUP_COALESCE_CHAT_IDS` | '' | — | Passive Telegram Heart decisions only. An empty rollout list and a zero quiet window both disable batching. |
-| meta | `META_TG_GROUP_COALESCE_MAX_MS` | 2400 | 2400 |  |
-| meta | `META_TG_GROUP_COALESCE_MS` | 0 | 0 |  |
+| meta | `META_PASSIVE_COALESCE_MAX_MS` | 4000 | 4000 | 被动消息最大等待上限；持续流不能靠最后一条消息无限延期。默认 4 秒。 |
+| meta | `META_PASSIVE_REFRACTORY_MS` | 45_000 | — |  |
+| meta | `META_QQ_PASSIVE_REFRACTORY_MS` | 0 | 0 |  |
+| meta | `META_SESSION_CONCURRENCY` | 2 | 2 | 并发上限默认 2，避免模型/Redis 突发压力；仅在并发开关开启时读取。 |
 | meta | `META_TICK_MS` | 5000 | — | Meta tick 间隔(ms)。对齐 CGM Attention flush 窗口量级。 |
 | meta | `META_USAGE` | 'judge' | — | Meta / CodeAct 用的 AI usage 名(走现有 AI_USAGE_* 路由)。 |
 | meta | `POST_TASK_FOLLOWUP_USAGE` | 'judge' | — | follow-up 判定用的 AI usage 名（便宜快模型）。 |
@@ -607,17 +590,6 @@
 | social | `BOT_DELEGATION_COOLDOWN_SEC` | 60 | — | 每群代发限速(秒):两次代发最小间隔 |
 | social | `BOT_REPLY_DELEGATION_COOLDOWN_SEC` | 60 | — | 两次回复式代发最小间隔(秒)。群管动作连着来就像机器在干活。 |
 | social | `BOT_REPLY_DELEGATION_MAX_PER_HOUR` | 3 | — | 每群每小时回复式代发上限。超过就只观察不动手。 |
-| social | `MULTI_AGENT_CHAT_IDS` |  | — | 灰度群列表(逗号分隔 chatId)。空 = 对所有群生效;非空 = 仅列出的群走多智能体。 |
-| social | `MULTI_AGENT_CHECKER_TIMEOUT_MS` | 10000 | — |  |
-| social | `MULTI_AGENT_CONTEXT_DIGEST_MIN_MSGS` | 12 | — |  |
-| social | `MULTI_AGENT_CONTEXT_DIGEST_TIMEOUT_MS` | 8000 | — |  |
-| social | `MULTI_AGENT_CRITIC_MAX_ROUNDS` | 2 | — |  |
-| social | `MULTI_AGENT_CRITIC_TIMEOUT_MS` | 8000 | — |  |
-| social | `MULTI_AGENT_DIRECTOR_TIMEOUT_MS` | 5000 | — |  |
-| social | `MULTI_AGENT_PERSONA_CRITIC_TIMEOUT_MS` | 6000 | — |  |
-| social | `MULTI_AGENT_RESEARCHER_MAX_STEPS` | 6 | — |  |
-| social | `MULTI_AGENT_RESEARCHER_TIMEOUT_MS` | 20000 | — | 专家超时预算(与 turn 打断信号合并;超时→该专家 failed→Writer 回退内部 planner) |
-| social | `MULTI_AGENT_ROUTE_CHAT_IDS` |  | — |  |
 | social | `PROACTIVE_HOURLY_MAX_PER_CHAT` | 3 | — |  |
 | social | `REALTIME_LEARN_TIMEOUT_MS` | 10000 | — |  |
 | social | `REPLY_TOOLS_MAX_STEPS` | 4 | — |  |
@@ -627,14 +599,14 @@
 | social | `RSS_MONITOR_INTERVAL_MIN` | 30 | — |  |
 | social | `RSS_USAGE` | 'summarize' | — | 自动发送时使用的 LLM 路由 |
 | social | `WEATHER_CITY` | 'Beijing' | — |  |
-| social | `WRITER_BEST_OF_N` | 1 | — | Best-of-N 写手:生成 N 稿,选择器挑最贴的发。N=1 关闭。写手 token ×N。 默认 1。best-of-N 对 direct 闲聊路由没有降级(orchestrator.ts:281),等于让一个 maxTokens:2 |
-| social | `WRITER_SELECTOR_TIMEOUT_MS` | 6000 | — |  |
 | timing | `GROUNDING_ASKED_MAX` | 0.35 | — |  |
 | timing | `GROUNDING_PRESENT_MAX` | 0.35 | — | topic_present 低于此值算"聊天里没提过"，user_asked 低于此值算"用户没在问"；两者都低才拦。 |
-| timing | `TIMING_DEBOUNCE_MAX_BUFFER_MS` | 8000 | 8000 |  |
-| timing | `TIMING_DEBOUNCE_MS` | 2000 | 2000 | 阶段 1：消息去抖窗口（毫秒）。0 = 关闭去抖。 同一 chat 内，新消息会重置定时器；超过 MAX_BUFFER_MS 强制 flush 防止饥饿。 |
+| timing | `SEND_GUARD_LAYERED_CHAT_IDS` |  | — | 分层 guard 灰度 chatId 列表；空 = 开关开启后所有 chat。 |
+| timing | `SEND_GUARD_LLM_TIMEOUT_MS` | 1200 | — | LLM guard 总 deadline（毫秒）。默认 1200：超过就 fail-open，不能拖住发送。 |
+| timing | `TELEGRAM_SHARD_CONCURRENCY` | 2 | — | 后续分片并发上限（1 = 完全串行）。默认 2。 |
+| timing | `TELEGRAM_SHARD_CONCURRENCY_CHAT_IDS` |  | — | 分片并发灰度 chatId 列表；空 = 开关开启后所有 chat。 |
 | timing | `TIMING_GATE_USAGE` | 'judge' | &lt;redacted&gt; | 阶段 3：Timing Gate LLM usage label。默认走 judge usage（小模型）。 |
-| timing | `TIMING_STATE_TTL_SEC` | 86400 | 86400 | 阶段 2：ChatRuntime 状态过期时间（秒）。超过则视作 STOP 默认状态。 |
+| timing | `TIMING_STATE_TTL_SEC` | 86400 | 86400 | 阶段 1：旧 pipeline/timing/defer.ts 的 debounce 窗口已随退役残簇删除 （2026-12-25）。Meta 侧合批由 attention coalesce 控制。 阶段 2：ChatRuntime 状态过 |
 | timing | `TRENCH_BURST_MAX` | 30 | — | 默认值不是拍的，是回测出来的（scripts/envelope-backtest.mts，近 3 天 1841 条）： 实测小时窗峰值 107 / p99 64 / p95 37；5 分钟窗峰值 19 / p99 16。 设 150/100 |
 | timing | `TRENCH_BURST_MAX_ACTIVE` | 20 | — |  |
 | timing | `TRENCH_BURST_WINDOW_SEC` | 3600 | — |  |
@@ -644,18 +616,10 @@
 | timing | `TYPESAFE_ENDPOINT` | 'https://api.typesafe.ai/v1/systemone' | — | TypeSafe System One 接入。/v1/systemone；key 是 secret（.env，勿提交）。 |
 | timing | `TYPESAFE_MODEL` | 'jev-latest' | — |  |
 | turn | `ANTI_REPEAT_THRESHOLD` | 0.85 | — |  |
-| turn | `META_HEART_BYPASS_CHAT_IDS` |  | — | Nyat Trench Phase 1 旁路的**灰度群列表**。空 = 不旁路任何群（默认）。 为什么需要灰度：翻旗的预期效果是把最忙群的发送率从 22% 抬到 86%（投影 3.9x）， 全量翻等于同时改所有群的行为，出了问题也分不清是 |
 | turn | `MTM_CHUNK` | 150 | — | 每轮压缩的最老消息条数 |
 | turn | `MTM_INPUT_MAX_CHARS` | 16000 | — | 压缩输入字符上限(防超长撑爆 summarize 模型) |
 | turn | `MTM_MAX_SUMMARIES` | 10 | — | 摘要 FIFO 上限(超出丢最老的) |
 | turn | `PLANNER_MAX_STEPS` | 4 | — | 循环步数上限（MaiBot MAX_INTERNAL_ROUNDS=10,工具场景 4 够用）。 |
-| turn | `TURN_ACTOR_CHAT_IDS` |  | — | 灰度群列表（逗号分隔 chatId）。空 = TURN_ACTOR_ENABLED 时对所有 chat 生效。 |
-| turn | `TURN_EXEC_LOCK_TTL_MS` | 120_000 | — |  |
-| turn | `TURN_INTERRUPT_MAX_CONSECUTIVE` | 2 | — | 连续打断上限（MaiBot planner_interrupt_max_consecutive_count，默认 0=不打断； 我们默认 2 —— 高速群里第二条新消息也应能掐死陈旧生成,review #6）。 |
-| turn | `TURN_INTERRUPT_QUIET_MS` | 1000 | — | 打断后静默期（毫秒），等这波消息发完再重规划（MaiBot 硬编码 1s）。 |
-| turn | `TURN_MAX_INTERNAL_ROUNDS` | 4 | — | 回合内内部轮次预算（reply + 自我接话 + 余量；MaiBot 是 10，保守起步）。 |
-| turn | `TURN_MULTI_ANCHOR_MAX` | 3 | — | 每回合最多回几个人(多锚点预算上限,direct 也算在内)。注意:多锚点会让 单回合最多跑 N 次心流调用 + 发 N 条回复(L7 成本/速率),靠此值约束。 |
-| turn | `TURN_SELF_FOLLOWUP_MAX` | 2 | — |  |
 
 ## ✅ 已退役（2026-09-21）
 
@@ -678,6 +642,19 @@
 | `GROUNDING_PRESENT_MAX` / `GROUNDING_ASKED_MAX` | **保留并真接上**：grounding-check.ts 原来写死 0.35 |
 | `EXPERIENCE_VERIFY_MIN_SUCCESS` | **保留并真接上**：experience-verify.ts 原来用硬编码默认 2 |
 | `TASK_MAX_ROUNDS` | **保留并真接上**：task-store.ts 原来写死 6 |
+
+### 2026-12-06 Core v2 主循环退役（6 个）
+
+主循环没有生产调用方；仅删除它私有的状态装配、prompt 组装、快照与 promotion 链。belief/drives/skills 及仍有生产读者的黑板、迁移、L2 模块保留。
+
+| flag | 去向 |
+|---|---|
+| `CORE_V2_ENABLED` | 删（无生产调用方的 loop 总开关） |
+| `CORE_V2_CHAT_IDS` | 删（loop 灰度名单） |
+| `CORE_BELIEF_VIEW_ENABLED` | 删（loop 私有 assembleState 读侧开关） |
+| `CORE_PERMISSION_GATE_ENABLED` | 删（loop 私有 L2 dry-run/真执行切换） |
+| `CORE_BLACKBOARD_OBSERVATIONS_ENABLED` | 删（loop 私有 observation 写入） |
+| `BELIEF_VIEW_INJECT_MAX` | 删（loop 私有 prompt 注入预算） |
 
 ### 2026-09-21 第二批退役（14 个，全仓核过无读者）
 
@@ -703,18 +680,14 @@
 `TS_WEBHOOK_URL` / `PHP_WEBHOOK_URL` —— **不是死键**：`scripts/cutover.sh` 用 shell 读它们。census 只 grep .ts/.mts/.js，所以它们出现在"没人读"表里。删它们会弄坏 cutover 脚本。
 
 
-还没处理的（本轮不动，原因见下）：`CORE_BLACKBOARD_ENABLED` 是唯一真的没人读的 CORE_* 旗标——blackboard 是 storage 层，被 agent/cognitive-workspace、agency-intent-adapter、core/promote、core/permission/gate 四个模块当存储用了，给它加闸门要同时管住读和写，接错会把在跑的东西关掉，所以留着单独一轮。（另两个 CORE_BELIEF_VIEW_ENABLED / CORE_PERMISSION_GATE_ENABLED 是**接好的**，见上面「假开关」一节的更正。）
+`CORE_BLACKBOARD_ENABLED` 已保留并真接上：cognitive-workspace 与 Agency intent adapter 仍使用黑板存储；Core v2 loop 专用开关已单独退役。
 
 `CODEACT_MAX_TURNS` / `TASK_MAX_ROUNDS` / `VERIFY_*` / `TTS_*` / `STREAMING_*` / `SEMANTIC_DUP_THRESHOLD` / `GROUNDING_*` / `JUDGE_PROACTIVE_*` / `EXPERIENCE_VERIFY_MIN_SUCCESS` / `DREAMING_USAGE` 是参数型键，grep 不到读取点但可能被脚本或别处按名取用，删前要逐个确认。
 
 
-## src/ 里没人读的键（6 个）
+## src/ 里没人读的键（2 个）
 
 | key | 段 | 来源值 | 说明 |
 |---|---|---|---|
-| `GEMINI_API_KEY` | infra | — | Gemini 联网搜索(Google Search grounding,AI Studio key)。配 KEY 即为主搜索路由。 注:3.1-flash-lite 的 grounding 在免费 k |
-| `GEMINI_SEARCH_MODEL` | infra | — |  |
-| `GEMINI_SEARCH_PROXY` | infra | — | 本机真实出口地区不支持 grounding(400 User location not supported);设代理只让 Gemini 搜索这一路走代理(其余流量直连,免得 Redis/Qdrant/ |
-| `LOOP_POLICY_MAX` | cognition | — |  |
 | `PHP_WEBHOOK_URL` | life | — |  |
 | `TS_WEBHOOK_URL` | life | — | Cutover (optional — only used by scripts/cutover.sh) |

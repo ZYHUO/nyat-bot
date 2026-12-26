@@ -5,6 +5,7 @@ import { env } from '../../env.js';
 import type { AllowlistConfig } from '../../allowlist/types.js';
 import * as allowlist from '../../allowlist/allowlist.js';
 import * as notify from '../../allowlist/notify.js';
+import { clearTelegramTextDenial } from '../sender/text-rights.js';
 
 export function registerMemberHandler(
   bot: Bot,
@@ -20,6 +21,10 @@ export function registerMemberHandler(
     const chatType = update.chat.type;
 
     if (chatType !== 'group' && chatType !== 'supergroup') return;
+    if (newStatus === 'administrator' || newStatus === 'creator' || newStatus === 'member'
+      || (update.new_chat_member.status === 'restricted' && update.new_chat_member.can_send_messages)) {
+      await clearTelegramTextDenial(chatId);
+    }
 
     const redis = getRedis();
     const wasIn = oldStatus === 'member' || oldStatus === 'administrator' || oldStatus === 'restricted';
@@ -34,7 +39,7 @@ export function registerMemberHandler(
       }
       logger.info({ chatId, status: newStatus }, 'Bot joined group');
       // 入群自动审核：bot 被拉进群就直接跑一遍 AI 审核，不等申请。
-      if (env().ALLOWLIST_REVIEW_ON_JOIN && config.enabled) {
+      if (env().ALLOWLIST_REVIEW_ON_JOIN) {
         try {
           const { callAllowlistReviewModel } = await import('../../allowlist/ai-call.js');
           const botFlow = await import('../../allowlist/bot-flow.js');

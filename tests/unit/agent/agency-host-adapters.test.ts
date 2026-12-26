@@ -4,8 +4,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Host implementations for the Agency control actions. `agency-control-adapters`
 // only supplies the wrappers (scope/budget/receipt contracts) and takes the real
-// operation as a callback — nothing ever supplied one, so `agency-proposals.ts`
-// passed a stub that returned `{recorded: true}` without reading anything.
+// operation as a callback — nothing ever supplied one, so the retired proposal
+// bridge passed a stub that returned `{recorded: true}` without reading anything.
 
 let db: Database.Database;
 

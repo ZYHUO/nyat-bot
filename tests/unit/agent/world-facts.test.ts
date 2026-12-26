@@ -37,7 +37,7 @@ vi.mock('../../../src/bot/bot.js', () => ({
   }),
 }));
 
-const CHAT = -1003184176508;
+const CHAT = -1001000000002;
 
 beforeEach(() => {
   db = new Database(':memory:');
@@ -47,7 +47,7 @@ beforeEach(() => {
     type: 'supergroup',
     username: 'alpine_1337',
     description: '上压凭证',
-    linked_chat_id: -1002766103007,
+    linked_chat_id: -1001000000019,
   };
 });
 

@@ -241,8 +241,8 @@ describe('addressed speech spacing (2026-09-21: the path that had no gap at all)
 });
 
 describe('spend wiring covers the production main path', () => {
-  // The first wiring landed only in pipeline/stages/deliver.ts, but the Meta
-  // path (production main path) sends via subagent/host-api.ts and never reaches
+  // The first wiring landed only in the retired legacy delivery stage, but the
+  // Meta path (production main path) sends via subagent/host-api.ts and never reached
   // deliver.ts. Measured 2026-09-18: 96 "speak" shadow verdicts in 23 minutes
   // while Redis held ZERO budget keys, so every Frame still showed "6/6 left".
   // This guards the invariant that a real send decrements the budget.

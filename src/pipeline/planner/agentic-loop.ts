@@ -22,6 +22,7 @@ import { loadPrompt, getConfig } from '../../shared/config.js';
 import { mergeAbortSignals, isCallerAbort } from '../../shared/abort.js';
 import { env } from '../../env.js';
 import { logger } from '../../shared/logger.js';
+import { acquireConcurrency, AI_MAX_CONCURRENCY_PER_ACCOUNT } from '../../ai/concurrency.js';
 
 export interface AgenticPlanResult {
   /** 给最终 writer 的 [TOOL_RESULTS] 文本块;没用工具则 undefined */
@@ -77,6 +78,16 @@ export async function runAgenticPlanner(input: AgenticPlanInput): Promise<Agenti
       continue;
     }
 
+    let release: (() => void);
+    try {
+      release = await acquireConcurrency(
+        `${label.endpoint}|${apiKey}`, AI_MAX_CONCURRENCY_PER_ACCOUNT,
+      );
+    } catch (err) {
+      lastErr = err;
+      logger.warn({ err, label: labelName, chatId: input.chatId }, 'Agentic planner admission busy, trying next');
+      continue;
+    }
     try {
       const provider = createOpenAI({
         baseURL: label.endpoint,
@@ -92,6 +103,7 @@ export async function runAgenticPlanner(input: AgenticPlanInput): Promise<Agenti
         messages: [{ role: 'user', content: buildUserPrompt(input) }],
         tools,
         maxSteps: input.maxStepsOverride ?? e.PLANNER_MAX_STEPS,
+        maxRetries: 0,
         temperature: 0,
         abortSignal: mergeAbortSignals(usage.timeout, input.signal),
         onStepFinish: createSdkUsageObserver('judge', labelName, label.model, input.chatId),
@@ -151,6 +163,8 @@ export async function runAgenticPlanner(input: AgenticPlanInput): Promise<Agenti
         await cooldown.setCooldown(label.model).catch(() => {});
       }
       logger.warn({ err, label: labelName, chatId: input.chatId }, 'Agentic planner label failed, trying next');
+    } finally {
+      release();
     }
   }
 

@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "type": "mod",
+  "manifest": {
+    "schemaVersion": 1,
+    "id": "demo-mod",
+    "name": "Demo Mod",
+    "version": "1.0.0",
+    "description": "A local data-only mod example combining the mod manifest with an HTTP skill.",
+    "author": "NyatBot",
+    "skills": [
+      {
+        "name": "DEMO_MOD_ECHO",
+        "description": "Echo a bounded text value through httpbin for local mod testing.",
+        "parameters": {
+          "text": {
+            "type": "string",
+            "description": "Short text to echo.",
+            "required": true
+          }
+        },
+        "trusted": false,
+        "execute": {
+          "type": "http",
+          "method": "POST",
+          "url": "https://httpbin.org/post",
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "text": "{{text}}"
+          }
+        }
+      }
+    ],
+    "mcpServers": []
+  }
+}

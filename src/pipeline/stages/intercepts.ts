@@ -16,6 +16,7 @@ import {
 } from "../../knowledge/sticker/store.js";
 import { env } from "../../env.js";
 import { logger } from "../../shared/logger.js";
+import { logTextMeta } from "../../shared/log-text.js";
 import { applyMoodEvent } from "../../tracking/mood.js";
 import { startGame, stopGame } from "../games/manager.js";
 import { createGuessNumberGame } from "../games/guess-number.js";
@@ -165,10 +166,10 @@ export async function dispatchCommand(
 /**
  * round 61（新 goal，用户："很难融入话题"）：**人在纠正/生气时硬止损。**
  *
- * 实测（2026-09-23，-1004430867819，0/18 没人接）：
+ * 实测（2026-09-23，-1001000000005，0/18 没人接）：
  *   04:49-04:56 bot 连发 14 条，全是同一件事的变体。
  *   而群里的人已经在纠正它：
- *     @hunhebi_bot 再说一次，我的节点没有炸（生气）
+ *     @example_nyat_bot 再说一次，我的节点没有炸（生气）
  *     噗，人家又没说你节点炸。
  *
  * 人在纠正，它还在刷。而这个群 0% 有人接的真相是：刷的内容没人想接，
@@ -192,9 +193,9 @@ export async function dispatchCommand(
  *   "被整无语到冒冷汗"           ← "无语"
  *
  * 而真正的纠正（全部来自真实日志）长这样：
- *   @hunhebi_bot 闭嘴
- *   @hunhebi_bot 啾咪闭嘴，等群友再说 20 句话
- *   @hunhebi_bot 再说一次，我的节点没有炸（生气）
+ *   @example_nyat_bot 闭嘴
+ *   @example_nyat_bot 啾咪闭嘴，等群友再说 20 句话
+ *   @example_nyat_bot 再说一次，我的节点没有炸（生气）
  *   你能不能闭嘴
  *   臭猫闭嘴
  *
@@ -277,7 +278,7 @@ export async function tryCorrectionIntercept(
     return true;
   }
   logger.info(
-    { chatId, uid: formatted.uid, rule, text: text.slice(0, 60), cooldownSec: CORRECTION_COOLDOWN_SEC },
+    { chatId, uid: formatted.uid, rule, ...logTextMeta(text, 60), cooldownSec: CORRECTION_COOLDOWN_SEC },
     'correction: 人在纠正/生气 → 群冷却',
   );
   incrCounter('correction_cooldown_total', { chat: chatId });

@@ -66,7 +66,7 @@ function shanghaiDayStartSec(day = todayStamp()): number {
   return Math.floor(new Date(`${day}T00:00:00+08:00`).getTime() / 1000);
 }
 
-/** Normalize channel/supergroup ids: 3954993432 → -1003954993432 */
+/** Normalize channel/supergroup ids: 1234567890 → -1001234567890 */
 export function normalizeJournalChatId(raw: number): number {
   if (!raw || !Number.isFinite(raw)) return 0;
   if (raw < 0) return raw;
@@ -394,7 +394,14 @@ export function parseDiaryDecision(raw: string): {
   return { action: 'SKIP', body: '', reason: 'unparsed' };
 }
 
-export type DreamJournalRunResult = { path: string | null; reason: string };
+export type DreamJournalRunResult = {
+  path: string | null;
+  reason: string;
+  channelPublished?: boolean;
+  channelId?: number;
+  channelMessageId?: number;
+  channelSkipReason?: string;
+};
 
 interface DreamJournalOptions {
   slot?: DreamSlot;
@@ -580,6 +587,11 @@ ${existing.slice(0, 2500) || '(空)'}
 
   const postText = `📔 ${day} ${clock}（${slotLabel(slot)}）\n\n${body.slice(0, 3500)}`;
 
+  let channelPublished: boolean | undefined;
+  let publishedChannelId: number | undefined;
+  let channelMessageId: number | undefined;
+  let channelSkipReason: string | undefined;
+
   const publish = effectiveJournalConfig(sourceChatId);
   const configuredChannelId = normalizeJournalChatId(env().DREAM_JOURNAL_CHAT_ID);
   const sourceIsConfiguredChannel = configuredChannelId !== 0 && sourceChatId === configuredChannelId;
@@ -604,6 +616,7 @@ ${existing.slice(0, 2500) || '(空)'}
       && publish.settings.enabled && publish.revision === config.revision))) {
     const channelId = configuredChannelId;
     if (channelId !== 0) {
+      publishedChannelId = channelId;
       let reserved: ChannelReservationResult;
       try {
         reserved = await reserveChannelPost(Math.floor(Date.now() / 1000), {
@@ -612,9 +625,11 @@ ${existing.slice(0, 2500) || '(空)'}
         });
       } catch (err) {
         logger.warn({ err, channelId }, 'Dream journal channel reservation failed');
-        return { path: outPath, reason: 'wrote' };
+        return { path: outPath, reason: 'wrote', channelPublished: false, channelId, channelSkipReason: 'reservation_failed' };
       }
       if (!reserved.allowed) {
+        channelPublished = false;
+        channelSkipReason = reserved.reason;
         logger.info({ channelId, slot, reason: reserved.reason }, 'Dream journal channel publish skipped by channel gate');
       } else {
         let messageId = 0;
@@ -628,9 +643,17 @@ ${existing.slice(0, 2500) || '(空)'}
             await releaseChannelPost(reserved.reservation.token).catch(() => {});
           }
           logger.warn({ err, channelId }, 'Dream journal channel publish failed');
-          return { path: outPath, reason: 'wrote' };
+          return { path: outPath, reason: 'wrote', channelPublished: false, channelId, channelSkipReason: 'send_failed' };
         }
         if (messageId) {
+          channelPublished = true;
+          channelMessageId = messageId;
+          try {
+            const ctxMod = await import('../pipeline/context/manager.js');
+            if (typeof ctxMod.addAssistant === 'function') {
+              await ctxMod.addAssistant(channelId, { textContent: postText, messageId });
+            }
+          } catch { /* non-critical */ }
           const committed = await commitChannelPost(reserved.reservation, Math.floor(Date.now() / 1000)).catch((err) => {
             logger.error({ err, channelId }, 'Confirmed dream-journal post accounting failed; keeping gate closed');
             return false;
@@ -640,13 +663,22 @@ ${existing.slice(0, 2500) || '(空)'}
             logger.error({ channelId }, 'Confirmed dream-journal post was not accounted; channel gate held closed');
           }
         } else {
+          channelPublished = false;
+          channelSkipReason = 'missing_receipt';
           await holdJournalAccounting(Math.floor(Date.now() / 1000), env().CHANNEL_CHAT_MIN_INTERVAL_SEC, 'missing_receipt', reserved.reservation.token);
         }
       }
     }
   }
 
-  return { path: outPath, reason: 'wrote' };
+  return {
+    path: outPath,
+    reason: 'wrote',
+    ...(channelPublished !== undefined ? { channelPublished } : {}),
+    ...(publishedChannelId !== undefined ? { channelId: publishedChannelId } : {}),
+    ...(channelMessageId !== undefined ? { channelMessageId } : {}),
+    ...(channelSkipReason !== undefined ? { channelSkipReason } : {}),
+  };
 }
 
 export async function runDreamJournal(opts?: DreamJournalOptions): Promise<string | null> {
@@ -692,7 +724,7 @@ function normalizeSlot(raw?: string): DreamSlot {
  * Does not write the diary itself — cron remains the reliable backup writer.
  */
 export async function nudgeMetaForDream(slot?: DreamSlot | string): Promise<boolean> {
-  if (!env().DREAM_JOURNAL_ENABLED || !env().META_SUBAGENT_ENABLED) return false;
+  if (!env().DREAM_JOURNAL_ENABLED) return false;
   const resolved = normalizeSlot(slot);
   const master = env().MASTER_UID;
   const chatId = master > 0 ? master : 0;
@@ -730,7 +762,16 @@ export async function tryWriteDreamJournal(opts?: {
   includeGroupTopics?: boolean;
   /** Skip Redis cooldown (cron/tests). */
   force?: boolean;
-}): Promise<{ wrote: boolean; path: string | null; slot: DreamSlot; reason?: string }> {
+}): Promise<{
+  wrote: boolean;
+  path: string | null;
+  slot: DreamSlot;
+  reason?: string;
+  channelPublished?: boolean;
+  channelId?: number;
+  channelMessageId?: number;
+  channelSkipReason?: string;
+}> {
   const slot = normalizeSlot(opts?.slot);
   const sourceChatId = resolveJournalSource(opts?.sourceChatId);
   if (sourceChatId === undefined) {
@@ -761,5 +802,9 @@ export async function tryWriteDreamJournal(opts?: {
     path: result.path,
     slot,
     reason: result.reason,
+    ...(result.channelPublished !== undefined ? { channelPublished: result.channelPublished } : {}),
+    ...(result.channelId !== undefined ? { channelId: result.channelId } : {}),
+    ...(result.channelMessageId !== undefined ? { channelMessageId: result.channelMessageId } : {}),
+    ...(result.channelSkipReason !== undefined ? { channelSkipReason: result.channelSkipReason } : {}),
   };
 }

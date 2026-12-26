@@ -3,6 +3,11 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConversationRef, MessageRef, PlatformAction } from '../../../src/platform/types.js';
 
+vi.mock('../../../src/env.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../../src/env.js')>();
+  return { ...actual, env: () => ({ ...actual.env(), ONEBOT_MEDIA_ENABLED: false }) };
+});
+
 const mocks = vi.hoisted(() => ({
   getDb: vi.fn(), getBot: vi.fn(), redisSet: vi.fn(), speech: vi.fn(), reply: vi.fn(),
   connectivity: vi.fn(async () => {}), answered: vi.fn(async () => {}),
@@ -15,7 +20,7 @@ vi.mock('../../../src/tracking/reply-activity.js', () => ({ recordBotReply: mock
 vi.mock('../../../src/agent/reverse-valve.js', () => ({ recordBotMessageForConnectivity: mocks.connectivity }));
 vi.mock('../../../src/meta/answered.js', () => ({ markMessageAnswered: mocks.answered }));
 vi.mock('../../../src/shared/logger.js', () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } }));
-vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn() }));
+vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn(), observeHistogram: vi.fn() }));
 import {
   clearOneBotSender, registerOneBotSender, sendPlatformText, sendPlatformSegments,
   deletePlatformMessage, platformChatAction,

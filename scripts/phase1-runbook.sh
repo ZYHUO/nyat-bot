@@ -19,7 +19,7 @@
 #    pre 会检查这一点，不满足时拒绝继续。
 
 set -euo pipefail
-CHAT="${PHASE1_CHAT:--1002750574953}"
+CHAT="${PHASE1_CHAT:--1001000000001}"
 MINUTES="${PHASE1_MINUTES:-180}"
 KEY="xxb:trench:heart_bypass:${CHAT}"
 export PATH=/opt/node22/bin:$PATH

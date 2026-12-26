@@ -16,6 +16,7 @@ import { peekDmPending, markDmPendingFlushed } from '../tracking/dm-pending.js';
 import { getAggregatedUserTag, getBotTagForAddressing } from '../tracking/user-profile.js';
 import { getAggregatedAffinity } from '../tracking/user-affinity.js';
 import { isMaster } from '../admin/auth.js';
+import { beijingDateKey } from '../shared/beijing-time.js';
 
 /**
  * 称呼注入:主人 → 「主人」(优先于学来的跨群外号)。persona 对主人亲近但不跪,
@@ -56,7 +57,7 @@ export async function sendDmGreeting(uid: number, kind: 'goodnight' | 'morning')
   const e = env();
   if (!hasDmEver(uid)) return false; // TG 不能冷启动 DM
   const redis = getRedis();
-  const dayKey = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+  const dayKey = beijingDateKey();
   // 每用户每天每类一次
   const dedup = await redis.set(`xxb:dm:greeted:${uid}:${dayKey}:${kind}`, '1', 'EX', 36 * 3600, 'NX');
   if (dedup === null) return false;

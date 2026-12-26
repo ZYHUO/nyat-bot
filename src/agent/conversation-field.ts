@@ -12,6 +12,7 @@ import { getSocialNeed } from '../tracking/social-needs.js';
 import type { FormattedMessage } from '../shared/types.js';
 import type { CognitiveScope } from '../shared/cognitive-scope.js';
 import type { InnerState } from './nyatos-contracts.js';
+import { extractConversationTopics } from './conversation-field-topics.js';
 
 export type BotPresence = 'absent' | 'lurking' | 'engaged' | 'waiting' | 'returning';
 
@@ -189,7 +190,10 @@ export function buildConversationField(input: {
     schema: 'conversation_field.v1',
     scope: { visibility: 'chat', chatId: input.chatId },
     asOf: now,
-    activeTopics: [],
+    activeTopics: extractConversationTopics(recent, {
+      botUid: input.botUid,
+      ...(input.botAddressed === undefined ? {} : { botAddressed: input.botAddressed }),
+    }),
     addresseeEdges,
     ...(lastHumanUid !== undefined && lastHumanUid > 0 ? { floorOwner: lastHumanUid } : {}),
     temperature,

@@ -21,15 +21,19 @@ function fixture(overrides: Partial<ConstructorParameters<typeof StartupReadines
   databases.push(db);
   db.exec('CREATE TABLE _migrations (name TEXT PRIMARY KEY)');
   const redis = { status: 'ready', ping: vi.fn(async () => 'PONG'), set: vi.fn(async () => 'OK') };
-  const state = { now: 1_000_000, cron: true, meta: true, onebot: true };
+  const state = { now: 1_000_000, cron: true, meta: true, onebot: true, qdrant: true, embedder: true, dist: true };
   const querySqlite = vi.fn(() => { db.prepare('SELECT name FROM _migrations LIMIT 1').get(); });
   const queryNyatDb = vi.fn(() => {});
+  const queryQdrant = vi.fn(async () => { if (!state.qdrant) throw new Error('qdrant_unavailable'); });
+  const queryEmbedder = vi.fn(async () => { if (!state.embedder) throw new Error('embedder_unavailable'); });
+  const queryDist = vi.fn(() => { if (!state.dist) throw new Error('dist_mismatch'); });
   const probe = new StartupReadiness({
     ownership, cronEnabled: false, metaEnabled: false, tasksEnabled: false,
-    oneBotEnabled: false, nyatDbEnabled: false, releaseId: 'a'.repeat(40), pid: 123,
+    oneBotEnabled: false, nyatDbEnabled: false, memoryEnabled: false, releaseId: 'a'.repeat(40), pid: 123,
     processStartedAt: 999_000, timeoutMs: 20, ...overrides,
   }, {
-    redis, querySqlite, queryNyatDb, cronRunning: () => state.cron, metaRunning: () => state.meta,
+    redis, querySqlite, queryNyatDb, queryQdrant, queryEmbedder, queryDist,
+    cronRunning: () => state.cron, metaRunning: () => state.meta,
     oneBotReady: () => state.onebot, now: () => state.now,
   });
   const app = new Hono();
@@ -37,7 +41,7 @@ function fixture(overrides: Partial<ConstructorParameters<typeof StartupReadines
   const signals = new EventEmitter();
   const shutdown = vi.fn(async () => {});
   const boot = () => registerReadinessLifecycle(probe, shutdown, signals);
-  return { db, redis, state, querySqlite, queryNyatDb, probe, app, signals, shutdown, boot };
+  return { db, redis, state, querySqlite, queryNyatDb, queryQdrant, queryEmbedder, queryDist, probe, app, signals, shutdown, boot };
 }
 
 function workerFixture() {
@@ -63,6 +67,9 @@ describe('local release readiness', () => {
     expect((await f.app.request('/ready')).status).toBe(503);
     expect(f.redis.ping).not.toHaveBeenCalled();
     expect(f.querySqlite).not.toHaveBeenCalled();
+    expect(f.queryQdrant).not.toHaveBeenCalled();
+    expect(f.queryEmbedder).not.toHaveBeenCalled();
+    expect(f.queryDist).not.toHaveBeenCalled();
   });
 
   it('returns the current release/process identity with no cache or secret-bearing errors', async () => {
@@ -106,6 +113,42 @@ describe('local release readiness', () => {
     enabled.signals.emit('SIGTERM');
     expect((await enabled.probe.check()).status).toBe('not_ready');
     expect(enabled.queryNyatDb).not.toHaveBeenCalled();
+  });
+
+  it('requires Qdrant, a real embedder probe and the dist inventory for memory roles', async () => {
+    const f = fixture({ memoryEnabled: true, memoryFreshnessMs: 0 }); f.boot();
+    expect((await f.probe.check()).checks).toMatchObject({ qdrant: 'ready', embedder: 'ready', dist: 'ready' });
+    f.state.qdrant = false;
+    expect((await f.probe.check()).checks).toMatchObject({ qdrant: 'not_ready', embedder: 'ready', dist: 'ready' });
+    f.state.qdrant = true; f.state.embedder = false;
+    expect((await f.probe.check()).checks).toMatchObject({ qdrant: 'ready', embedder: 'not_ready', dist: 'ready' });
+    f.state.embedder = true; f.state.dist = false;
+    expect((await f.probe.check()).checks).toMatchObject({ qdrant: 'ready', embedder: 'ready', dist: 'not_ready' });
+  });
+
+  it('does not require memory dependencies for an HTTP-only role', async () => {
+    const f = fixture({ memoryEnabled: false }); f.boot();
+    f.state.qdrant = false; f.state.embedder = false;
+    expect((await f.probe.check()).checks).toMatchObject({ qdrant: 'not_required', embedder: 'not_required', dist: 'ready' });
+    expect(f.queryQdrant).not.toHaveBeenCalled();
+    expect(f.queryEmbedder).not.toHaveBeenCalled();
+  });
+
+  it('bounds a stalled memory probe without accumulating parallel probes', async () => {
+    vi.useFakeTimers();
+    const f = fixture({ memoryEnabled: true, memoryTimeoutMs: 20, memoryFreshnessMs: 0 }); f.boot();
+    let finish!: () => void;
+    f.queryQdrant.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    const first = f.probe.check();
+    await vi.advanceTimersByTimeAsync(20);
+    expect((await first).checks.qdrant).toBe('not_ready');
+    const again = f.probe.check();
+    await vi.advanceTimersByTimeAsync(20);
+    expect((await again).checks.embedder).toBe('not_ready');
+    expect(f.queryQdrant).toHaveBeenCalledTimes(1);
+    finish();
+    await Promise.resolve(); await Promise.resolve();
+    expect((await f.probe.check()).status).toBe('ready');
   });
 
   it('bounds a stalled Redis probe without accumulating commands, and recovers after settlement', async () => {
@@ -246,6 +289,12 @@ describe('local release readiness', () => {
     expect(source).toContain("readiness?.watchWorker('tasks', taskWorker)");
     expect(source).toContain("readiness?.watchWorker('codeact', codeActWorker)");
     expect(source).toContain('registerReadinessLifecycle(readiness, shutdown)');
+    expect(source).toContain("async function main(): Promise<void> {\n  startBootWatchdog(() => {});");
+    expect(source).toContain('memoryEnabled: shouldWarmMemory(ownership)');
+    expect(source).toContain('queryQdrant: async () =>');
+    expect(source).toContain('queryEmbedder: async () =>');
+    expect(source).toContain("embed(['nyatbot readiness probe'])");
+    expect(source).toContain('queryDist: () => { verifyDistIntegrity(distDir, config.NYAT_RELEASE_ID || undefined); }');
     expect(source).toContain('nyatDbEnabled: config.NYATDB_ENABLED');
     expect(source).toContain('nyatDbForReadiness = getNyatDb()');
     expect(source).toContain('nyatDbForReadiness.stats()');

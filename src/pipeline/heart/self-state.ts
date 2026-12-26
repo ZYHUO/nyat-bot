@@ -102,8 +102,8 @@ export async function composeSelfState(chatId: number, relevantText = ''): Promi
         if (!env().SCHOOL_SCHEDULE_ENABLED) return null;
         const { getRedis } = await import('../../db/redis.js');
         const { schoolNarrativeKey } = await import('../../cron/school-day-plan.js');
-        const date = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
-        return (await getRedis().get(schoolNarrativeKey(date))) || null;
+        const { beijingDateKey } = await import('../../shared/beijing-time.js');
+        return (await getRedis().get(schoolNarrativeKey(beijingDateKey()))) || null;
       } catch (err) {
         logger.debug({ err, chatId }, 'self-state: school narrative source failed');
         return null;
@@ -122,8 +122,9 @@ export async function composeSelfState(chatId: number, relevantText = ''): Promi
     // 昨日回忆（跨天连续：真人记得自己昨天在干嘛/做过什么）
     (async (): Promise<string | null> => {
       try {
-        // 北京时间今日 0 点的 unix 秒
-        const todayStartSec = Math.floor((Date.now() + 8 * 3600_000) / 86400_000) * 86400 - 8 * 3600;
+        // 北京时间今日 0 点的 unix 秒（统一 helper，不依赖宿主 TZ）
+        const { beijingDateKey, beijingDayStartSec } = await import('../../shared/beijing-time.js');
+        const todayStartSec = beijingDayStartSec();
         const yesterdayStartSec = todayStartSec - 86400;
         const parts: string[] = [];
         // 昨日作息碎碎念（与今日感想同一条 cron 管道，按日期 key 取昨天）
@@ -132,7 +133,7 @@ export async function composeSelfState(chatId: number, relevantText = ''): Promi
           if (env().SCHOOL_SCHEDULE_ENABLED) {
             const { getRedis } = await import('../../db/redis.js');
             const { schoolNarrativeKey } = await import('../../cron/school-day-plan.js');
-            const yDate = new Date(yesterdayStartSec * 1000 + 8 * 3600_000).toISOString().slice(0, 10);
+            const yDate = beijingDateKey(yesterdayStartSec * 1000);
             const narr = await getRedis().get(schoolNarrativeKey(yDate));
             if (narr) parts.push(`昨天的角色生活设定（模拟）：「${narr.slice(0, 80)}」`);
           }

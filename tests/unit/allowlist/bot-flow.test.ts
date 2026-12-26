@@ -29,7 +29,7 @@ vi.mock('../../../src/bot/sender/telegram.js', () => ({
 import { sendMessage as senderSendMessage } from '../../../src/bot/sender/telegram.js';
 const senderMock = vi.mocked(senderSendMessage);
 
-const MASTER = 6251541967;
+const MASTER = 1000000001;
 const BOT_UID = 999;
 const GROUP = -1001234567890;
 const APPLICANT = 12345;
@@ -383,6 +383,16 @@ describe('allowlist bot-flow', () => {
   });
 
   describe('reviewOnJoin', () => {
+    it('群门控关闭时仍执行入群审核', async () => {
+      const { api } = makeBot();
+      const deps = makeDeps(api, redis, approveAi, { enabled: false });
+      await flow.reviewOnJoin(deps, GROUP, { uid: APPLICANT, username: 'applicant' });
+      const rec = await redis.hget('xxb:mal:groups', String(GROUP));
+      expect(rec).toBeTruthy();
+      expect(JSON.parse(rec!).enabled).toBe(true);
+      expect(senderMock.mock.calls.map((c) => c[0])).toEqual([MASTER]);
+    });
+
     it('入群自动审核：管理拉群 + AI 通过 → 启用并宣布', async () => {
       const { api } = makeBot();
       const deps = makeDeps(api, redis, approveAi);

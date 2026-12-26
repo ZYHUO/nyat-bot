@@ -22,7 +22,7 @@ vi.mock('../../../../src/pipeline/judge/rules.js', async (importOriginal) => {
 
 const { decideBotMessage } = await import('../../../../src/bot/handlers/meta-bot-gate.js');
 
-const ID = { uid: 999, username: 'hunhebi_bot', nicknames: ['啾咪囝', '本喵'] };
+const ID = { uid: 999, username: 'example_nyat_bot', nicknames: ['啾咪囝', '本喵'] };
 
 function botMsg(over: Partial<FormattedMessage> = {}): FormattedMessage {
   return {
@@ -78,8 +78,8 @@ describe('decideBotMessage · 语义闸（第二道）', () => {
   it('② 叫了我 + 分类为 ad/verify/echo → 降噪', () => {
     for (const cls of ['ad', 'verify', 'echo']) {
       const v = decideBotMessage(
-        botMsg({ textContent: '@hunhebi_bot 看看这个' }),
-        ID, classifier({ '@hunhebi_bot': cls }), BOTH_ON,
+        botMsg({ textContent: '@example_nyat_bot 看看这个' }),
+        ID, classifier({ '@example_nyat_bot': cls }), BOTH_ON,
       );
       expect(v, cls).toBe('denoise-semantic');
     }
@@ -96,8 +96,8 @@ describe('decideBotMessage · 语义闸（第二道）', () => {
   it('③ 叫了我 + 普通 bot（unknown/chat/cmd_result）→ 放行', () => {
     for (const cls of ['unknown', 'chat', 'cmd_result']) {
       const v = decideBotMessage(
-        botMsg({ textContent: '@hunhebi_bot 在吗' }),
-        ID, classifier({ '@hunhebi_bot': cls }), BOTH_ON,
+        botMsg({ textContent: '@example_nyat_bot 在吗' }),
+        ID, classifier({ '@example_nyat_bot': cls }), BOTH_ON,
       );
       expect(v, cls).toBe('pass');
     }
@@ -105,16 +105,16 @@ describe('decideBotMessage · 语义闸（第二道）', () => {
 
   it('④ 分类器关 → 没有语义闸，只有结构闸（叫了我就放行）', () => {
     const v = decideBotMessage(
-      botMsg({ textContent: '@hunhebi_bot 看看这个' }),
-      ID, classifier({ '@hunhebi_bot': 'ad' }), { classifierEnabled: false, denoiseEnabled: true },
+      botMsg({ textContent: '@example_nyat_bot 看看这个' }),
+      ID, classifier({ '@example_nyat_bot': 'ad' }), { classifierEnabled: false, denoiseEnabled: true },
     );
     expect(v).toBe('pass');
   });
 
   it('④b 降噪关 → 分类出来也不降噪（叫了我就放行）', () => {
     const v = decideBotMessage(
-      botMsg({ textContent: '@hunhebi_bot 看看这个' }),
-      ID, classifier({ '@hunhebi_bot': 'ad' }), { classifierEnabled: true, denoiseEnabled: false },
+      botMsg({ textContent: '@example_nyat_bot 看看这个' }),
+      ID, classifier({ '@example_nyat_bot': 'ad' }), { classifierEnabled: true, denoiseEnabled: false },
     );
     expect(v).toBe('pass');
   });
@@ -139,7 +139,7 @@ describe('decideBotMessage · 顺序（结构必须先于语义）', () => {
       calls.push(m.textContent ?? '');
       return 'chat';
     };
-    decideBotMessage(botMsg({ textContent: '@hunhebi_bot 早' }), ID, spy, BOTH_ON);
+    decideBotMessage(botMsg({ textContent: '@example_nyat_bot 早' }), ID, spy, BOTH_ON);
     expect(calls.length).toBe(1);
   });
 });
@@ -151,8 +151,8 @@ describe('decideBotMessage · 边界', () => {
 
   it('caption 也算文本（bot 常发带 caption 的媒体）', () => {
     const v = decideBotMessage(
-      botMsg({ textContent: '', captionContent: '@hunhebi_bot 看图' }),
-      ID, classifier({ '@hunhebi_bot': 'ad' }), BOTH_ON,
+      botMsg({ textContent: '', captionContent: '@example_nyat_bot 看图' }),
+      ID, classifier({ '@example_nyat_bot': 'ad' }), BOTH_ON,
     );
     expect(v).toBe('denoise-semantic');
   });

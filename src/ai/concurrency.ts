@@ -1,3 +1,8 @@
+import { createHash } from 'node:crypto';
+import { incrCounter } from '../metrics/registry.js';
+import { logger } from '../shared/logger.js';
+import { AIError } from '../shared/errors.js';
+
 // ─────────────────────────────────────────────────────────────────────
 // 客户端并发闸——别把 provider 的并发限额撞爆
 // ─────────────────────────────────────────────────────────────────────
@@ -37,14 +42,13 @@
  */
 export const AI_MAX_CONCURRENCY_PER_ACCOUNT = 7;
 /**
- * 排队上限。超过就放行（超发一次 429 好过等掉半个超时预算）。
- *
- * round 115 实测均等 4385ms，而调用方的 maxTimeoutMs 是 10-20s。取 1500ms：
- * 明显小于任何超时预算，又足够让正常排队（几十到几百毫秒）起作用。
+ * Queue long enough to absorb normal account contention without turning local
+ * pressure into a model failure. The previous 1500ms cap expired before most
+ * queued calls could be admitted and amplified saturation through the breaker.
  */
-export const CONCURRENCY_MAX_WAIT_MS = 1500;
+export const CONCURRENCY_MAX_WAIT_MS = 8000;
 
-interface Bucket { active: number; waiters: Array<() => void>; }
+interface Bucket { active: number; waiters: Array<() => boolean>; }
 
 const buckets = new Map<string, Bucket>();
 
@@ -54,12 +58,18 @@ function bucketOf(key: string): Bucket {
   return b;
 }
 
-import { incrCounter } from '../metrics/registry.js';
-import { logger } from '../shared/logger.js';
-
 /** 测试用：清空所有计数。 */
 export function __resetConcurrencyForTest(): void {
   buckets.clear();
+}
+
+/** Normalize the per-account concurrency bucket key shared across labels. */
+export function concurrencyAccountKey(endpoint: string, apiKey?: string): string {
+  return `${endpoint}|${apiKey ?? ''}`;
+}
+
+function bucketLabel(key: string): string {
+  return createHash('sha256').update(key).digest('hex').slice(0, 16);
 }
 
 /** 当前活跃数（测试/诊断用）。 */
@@ -67,9 +77,18 @@ export function activeConcurrency(key: string): number {
   return bucketOf(key).active;
 }
 
+function makeRelease(b: Bucket): () => void {
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    release(b);
+  };
+}
+
 /**
  * 取一个并发位。`limit <= 0` 表示不限制。
- * 返回的 release 必须调用（放 try/finally 里）。
+ * 返回的 release 必须调用（放 try/finally 里）；重复调用幂等。
  */
 export async function acquireConcurrency(
   key: string,
@@ -79,65 +98,49 @@ export async function acquireConcurrency(
   const b = bucketOf(key);
   if (b.active < limit) {
     b.active++;
-    return () => release(b);
+    return makeRelease(b);
   }
-  // **排队时长要记账。** round 95 的教训：并发闸装了两个位置，等长窗口对比
-  // 五项失败全差，而三种解释（闸在帮倒忙 / provider 真坏了 / 对照组偏乐观）
-  // 分不清——因为没有"到底排了多久"这个数。
-  //
-  //   · 排队久 → 假设 ①：闸把调用堵死，撞的是 maxTimeoutMs 不是 429
-  //   · 排队短而失败多 → 假设 ②：没人在等，是 provider 自己坏
-  //
-  // 一个计数器就能分开，之前没有它，只能停在"原因未定"。
+  // **排队时长要记账。** Use a single synchronous settlement flag so a waiter
+  // can never be granted a slot after its timeout fired (preventing slot leaks).
   const queuedAt = Date.now();
-  // **排队要有上限。**
-  //
-  // round 115 实测：等过 328 次、总等 1438s、**均 4385ms**、>2s 的 227 次。
-  // 这个闸平均让每次调用多等 4.4 秒，而调用方的 `maxTimeoutMs` 只有 10-20s
-  // ——等完再跑，大概率直接超时。
-  //
-  // round 95 我把"闸在帮倒忙"列为三种解释之一但分不清；round 96 加了排队计时；
-  // 现在数字说话了：**那个假设成立**。
-  //
-  // 限额仍然要守（round 81 实测撞限额 529 次/天），但**等太久比稍微超一点更贵**：
-  // 超一点 = 一次 429 + 60s 冷却；等 4.4 秒 = 烧掉半个超时预算 + 拖慢整批 tick。
-  // 所以超过 CONCURRENCY_MAX_WAIT_MS 就放行，并计数——超发变成可观测的一次 429，
-  // 而不是不可观测的四秒半停顿。
-  let entry: (() => void) | undefined;
-  const waiter = (): void => { entry?.(); };
-  const raced = await Promise.race([
-    new Promise<'ok'>((resolve) => { entry = () => resolve('ok'); b.waiters.push(waiter); }),
-    new Promise<'timeout'>((resolve) => {
-      setTimeout(() => resolve('timeout'), CONCURRENCY_MAX_WAIT_MS).unref?.();
-    }),
-  ]);
-  if (raced === 'timeout') {
-    // 把自己从等待队列里摘掉（如果还在），然后放行——不占位置，release 是 no-op。
-    const i = b.waiters.indexOf(waiter);
-    if (i >= 0) b.waiters.splice(i, 1);
-    incrCounter('llm_concurrency_wait_timeout_total', { bucket: key.slice(0, 60) });
-    logger.debug(
-      { bucket: key.slice(0, 60), waitedMs: Date.now() - queuedAt, cap: CONCURRENCY_MAX_WAIT_MS },
-      'concurrency gate: wait exceeded cap, proceeding anyway',
-    );
-    return () => {};
-  }
-  // 被唤醒时位置已经留给本调用者了（release 里直接转交，不再检查 limit）
-  const waitedMs = Date.now() - queuedAt;
-  incrCounter('llm_concurrency_wait_ms_total', { bucket: key.slice(0, 60) }, waitedMs);
-  incrCounter('llm_concurrency_waits_total', { bucket: key.slice(0, 60) });
-  if (waitedMs > 2000) {
-    incrCounter('llm_concurrency_slow_waits_total', { bucket: key.slice(0, 60) });
-  }
-  return () => release(b);
+  return new Promise<() => void>((resolve, reject) => {
+    let settled = false;
+    const waiter = (): boolean => {
+      if (settled) return false;
+      settled = true;
+      clearTimeout(timer);
+      const waitedMs = Date.now() - queuedAt;
+      incrCounter('llm_concurrency_wait_ms_total', { bucket: bucketLabel(key) }, waitedMs);
+      incrCounter('llm_concurrency_waits_total', { bucket: bucketLabel(key) });
+      if (waitedMs > 2000) {
+        incrCounter('llm_concurrency_slow_waits_total', { bucket: bucketLabel(key) });
+      }
+      // 被唤醒时位置已经留给本调用者了（release 里直接转交，不再检查 limit）
+      resolve(makeRelease(b));
+      return true;
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      const i = b.waiters.indexOf(waiter);
+      if (i >= 0) b.waiters.splice(i, 1);
+      incrCounter('llm_concurrency_wait_timeout_total', { bucket: bucketLabel(key) });
+      logger.warn(
+        { bucket: bucketLabel(key), waitedMs: Date.now() - queuedAt, cap: CONCURRENCY_MAX_WAIT_MS },
+        'concurrency gate: wait exceeded cap, refusing unbounded admission',
+      );
+      reject(new AIError('AI account concurrency queue timed out', 'concurrency', 'unknown', 'AI_CONCURRENCY_BUSY'));
+    }, CONCURRENCY_MAX_WAIT_MS);
+    timer.unref?.();
+    b.waiters.push(waiter);
+  });
 }
 
 function release(b: Bucket): void {
-  const next = b.waiters.shift();
-  if (next) {
-    // 位置直接转交下一位，active 不变
-    next();
-    return;
+  while (b.waiters.length > 0) {
+    const next = b.waiters.shift()!;
+    // Skip any waiter that already timed out; only transfer slot if accepted.
+    if (next()) return;
   }
   b.active = Math.max(0, b.active - 1);
 }

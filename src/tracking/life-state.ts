@@ -16,6 +16,8 @@
 // 边界:direct 交互(@/回复 bot/主人指令)不受调速影响(scheduler 的
 // direct 路径 delay=0 不经过 speedFactor)。
 
+import { beijingClock, beijingDateKey } from '../shared/beijing-time.js';
+
 /** mulberry32 — 小而稳定的种子 PRNG */
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -137,13 +139,13 @@ const EATING_HINTS = [
  * @param now 默认当前时间;测试可注入
  */
 export function getLifeState(now: Date = new Date()): LifeState {
-  // 北京时间(UTC+8 固定,无夏令时)
-  const bj = new Date(now.getTime() + 8 * 3600_000);
-  const dateStr = bj.toISOString().slice(0, 10);
-  const minutes = bj.getUTCHours() * 60 + bj.getUTCMinutes();
+  // 北京时间（UTC+8 固定，无夏令时）—— 用统一 helper，不依赖宿主 TZ
+  const clock = beijingClock(now);
+  const dateStr = beijingDateKey(now);
+  const minutes = clock.hour * 60 + clock.minute;
   const sched = daySchedule(dateStr);
   // 凌晨段(00:00–wake)属于"昨晚的睡眠",用昨天的表判断入睡点
-  const prevDate = new Date(bj.getTime() - 24 * 3600_000).toISOString().slice(0, 10);
+  const prevDate = beijingDateKey(now.getTime() - 24 * 3600_000);
 
   const pick = <T>(arr: T[]): T => arr[hashString(dateStr) % arr.length]!;
 

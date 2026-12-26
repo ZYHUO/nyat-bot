@@ -70,8 +70,6 @@ export const lifeSection = {
   SELF_HISTORY_ENABLED: booleanFromEnv.default(false),
   SELF_HISTORY_INJECT_LIMIT: z.coerce.number().int().positive().default(5),
   SELF_HISTORY_WINDOW_DAYS: z.coerce.number().int().positive().default(30),
-  // 心流看到的"近况"窗口（分钟）。只影响行为史事实块，不影响对某人的一致性注入。
-  SELF_HISTORY_WINDOW_MIN: z.coerce.number().int().min(5).max(720).default(45),
   // 认知时钟：把模型自己的行动结果写进事件账本（own_action_result），
   // 并允许它记录"下次什么时候再想"（self_scheduled_wake）。
   // 没有前者，模型看不见自己刚做过什么（自激事故的根因）；没有后者，

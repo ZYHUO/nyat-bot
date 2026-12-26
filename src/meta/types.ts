@@ -2,6 +2,7 @@
 
 export type AttentionLayer = 'L0' | 'L1' | 'L1_CALLBACK' | 'L2';
 import type { PendingIntentRef } from './pending-intent.js';
+import type { MetaDispatchDecision } from './dispatch-decision.js';
 
 /** Host-established WAIT recovery authority; never accepted from guest arguments. */
 export type WaitRecoveryFence = {
@@ -24,6 +25,7 @@ export interface AttentionItem {
   /** Higher = more urgent. */
   pressure: number;
   reason: string;
+  dispatchDecision?: MetaDispatchDecision;
   messageId?: number;
   userId?: number;
   textPreview?: string;
@@ -87,11 +89,15 @@ export interface DispatchTask {
    * "maxTextSends 上限=6 —— 恰好就是 6，等于没拦"。
    */
   sendsUsed?: number;
+  /** 因任务总 deadline 触发 checkpoint 续跑的累计次数（有界，见 CODEACT_TIMEOUT_RECOVERY_MAX）。 */
+  timeoutRecoveries?: number;
   resultSummary?: string;
   /** Telegram forum topic (supergroup thread) id; absent for non-forum / General topic. */
   messageThreadId?: number;
   /** Durable Telegram event used to anchor task workspace reads. */
   cognitiveAnchorEventId?: string;
+  /** Earliest attention ingest timestamp for this chat (ms), for ingress→ACK latency. */
+  ingressAt?: number;
 }
 
 export interface SubagentCallback {

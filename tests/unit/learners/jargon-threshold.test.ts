@@ -63,12 +63,12 @@ describe('jargon inference thresholds', () => {
   afterEach(() => testDb.close());
 
   it('exposes the documented threshold tiers', () => {
-    expect(JARGON_INFERENCE_THRESHOLDS).toEqual([4, 8, 25, 100]);
+    expect(JARGON_INFERENCE_THRESHOLDS).toEqual([3, 8, 25, 100]);
   });
 
   it('returns only jargons that have crossed at least the lowest tier', () => {
-    insertJargon({ chatId: CHAT, content: 'below', count: 3 }); // < 4, never crossed
-    insertJargon({ chatId: CHAT, content: 'at-first', count: 4 }); // crosses tier 4
+    insertJargon({ chatId: CHAT, content: 'below', count: 2 }); // < 3, never crossed
+    insertJargon({ chatId: CHAT, content: 'at-first', count: 3 }); // crosses tier 3
     insertJargon({ chatId: CHAT, content: 'higher', count: 9 }); // crosses tier 8
 
     const got = getJargonsForInference(CHAT).map((j) => j.content).sort();
@@ -76,12 +76,12 @@ describe('jargon inference thresholds', () => {
   });
 
   it('does not re-infer at the same tier (last_inference_count blocks it)', () => {
-    // count=5 sits in the [4,8) band; already inferred at count 4 => same tier.
+    // count=5 sits in the [3,8) band; already inferred at count 3 => same tier.
     insertJargon({
       chatId: CHAT,
       content: 'same-tier',
       count: 5,
-      lastInferenceCount: 4,
+      lastInferenceCount: 3,
       meaning: '旧含义',
       status: 'inferred',
     });
@@ -89,12 +89,12 @@ describe('jargon inference thresholds', () => {
   });
 
   it('re-infers once a jargon climbs into the NEXT tier', () => {
-    // inferred at 4 (tier 4); now count=9 has crossed tier 8 => eligible again.
+    // inferred at 3 (tier 3); now count=9 has crossed tier 8 => eligible again.
     insertJargon({
       chatId: CHAT,
       content: 'crossed-up',
       count: 9,
-      lastInferenceCount: 4,
+      lastInferenceCount: 3,
       meaning: '旧含义',
       status: 'inferred',
     });
@@ -141,7 +141,7 @@ describe('jargon inference thresholds', () => {
       chatId: CHAT,
       content: 'term',
       count: 9,
-      lastInferenceCount: 4,
+      lastInferenceCount: 3,
       meaning: '已有含义',
       status: 'inferred',
     });

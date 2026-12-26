@@ -146,13 +146,24 @@ export function getProtection(chromaIds: string[]): Map<string, number> {
 }
 
 /** Delete sidecar rows after their Chroma entries are pruned. */
-export function deleteMeta(chromaIds: string[]): void {
-  if (chromaIds.length === 0) return;
+export function deleteMeta(chromaIds: string[]): number {
+  if (chromaIds.length === 0) return 0;
   try {
-    const stmt = getDb().prepare('DELETE FROM memory_meta WHERE chroma_id = ?');
-    const tx = getDb().transaction((ids: string[]) => { for (const id of ids) stmt.run(id); });
+    const db = getDb();
+    let deleted = 0;
+    const tx = db.transaction((ids: string[]) => {
+      for (let offset = 0; offset < ids.length; offset += 200) {
+        const chunk = ids.slice(offset, offset + 200);
+        const stmt = db.prepare(`DELETE FROM memory_meta WHERE chroma_id IN (${chunk.map(() => '?').join(',')})`);
+        deleted += stmt.run(...chunk).changes;
+      }
+    });
     tx(chromaIds);
-  } catch { /* non-critical */ }
+    return deleted;
+  } catch (err) {
+    log.warn({ err, count: chromaIds.length }, 'deleteMeta failed — sidecar rows retained');
+    return 0;
+  }
 }
 
 /** Distinct chats with memory metadata (for the dream cron to iterate). */

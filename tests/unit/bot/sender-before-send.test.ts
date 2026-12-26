@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConversationRef, MessageRef } from '../../../src/platform/types.js';
+import { telegramTextDenied } from '../../../src/bot/sender/text-rights.js';
 const f = vi.hoisted(() => ({
   api: { sendMessage: vi.fn(), sendDocument: vi.fn(), sendPhoto: vi.fn(), sendVoice: vi.fn(), sendSticker: vi.fn() },
   read: vi.fn(), stat: vi.fn(), redis: vi.fn(), speech: vi.fn(), answered: vi.fn(),
@@ -15,7 +16,7 @@ vi.mock('../../../src/tracking/reply-activity.js', () => ({ recordBotReply: vi.f
 vi.mock('../../../src/agent/reverse-valve.js', () => ({ recordBotMessageForConnectivity: vi.fn(async () => {}) }));
 vi.mock('../../../src/meta/answered.js', () => ({ markMessageAnswered: f.answered }));
 vi.mock('../../../src/shared/logger.js', () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } }));
-vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn() }));
+vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn(), observeHistogram: vi.fn() }));
 vi.mock('../../../src/shared/outbound-privacy.js', () => ({ assertOutboundText: vi.fn(), assertOutboundFile: vi.fn() }));
 vi.mock('../../../src/platform/telegram-guard.js', () => ({ assertTelegramPayload: vi.fn() }));
 vi.mock('../../../src/platform/onebot-notices.js', () => ({ getOneBotGroupNoticeState: () => null, isOneBotMessageRecalled: () => false }));
@@ -44,6 +45,37 @@ beforeEach(() => {
 afterEach(() => { clearOneBotSender(); vi.useRealTimers(); });
 
 describe('actual sender checks cancellation at platform RPC boundaries', () => {
+  it('backs off only the rejected Telegram group until a real ACK or expiry', async () => {
+    vi.useFakeTimers();
+    const denied = Object.assign(new Error('Telegram rejected sendMessage'), {
+      error_code: 400, description: 'Bad Request: not enough rights to send text messages to the chat',
+    });
+    f.api.sendMessage.mockRejectedValueOnce(denied);
+    expect((await sendMessageDetailed(-331, 'first')).status).toBe('failed');
+    expect(telegramTextDenied(-331)).toBe(true);
+    expect(telegramTextDenied(-332)).toBe(false);
+    await sendMessage(-331, 'permission restored');
+    expect(telegramTextDenied(-331)).toBe(false);
+    f.api.sendMessage.mockRejectedValueOnce(denied);
+    await sendMessageDetailed(-331, 'again');
+    vi.advanceTimersByTime(900_000 - 1);
+    expect(telegramTextDenied(-331)).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(telegramTextDenied(-331)).toBe(false);
+  });
+
+  it('ignores non-text errors, network uncertainty, DMs and pre-send failures', async () => {
+    const denied = new Error('400 Bad Request: not enough rights to send text messages to the chat');
+    f.api.sendMessage.mockRejectedValueOnce(new Error('400 Bad Request: not enough rights to send photos'))
+      .mockRejectedValueOnce(new Error('ECONNRESET')).mockRejectedValueOnce(denied);
+    await sendMessageDetailed(-333, 'wrong rights');
+    await sendMessageDetailed(-333, 'unknown');
+    await sendMessageDetailed(333, 'private');
+    await sendMessageDetailed(-333, 'local', undefined, undefined, { beforeSend: () => { throw denied; } });
+    expect(telegramTextDenied(-333)).toBe(false);
+    expect(telegramTextDenied(333)).toBe(false);
+  });
+
   it('legacy numeric text API forwards the check and makes zero Telegram calls', async () => {
     await expect(sendMessage(-100, 'not sent', undefined, undefined, { beforeSend: cancelled }))
       .rejects.toMatchObject({ delivery: 'not_sent', result: { parts: [] } });

@@ -17,7 +17,7 @@ describe('known-issues 引用的东西都在', () => {
       expect(fs.existsSync(f), f).toBe(true);
     }
     for (const f of ['src/ai/provider.ts', 'src/ai/fallback.ts', 'src/ai/smart-group.ts',
-                     'src/tracking/outcome.ts', 'src/meta/heart-adapter.ts']) {
+                     'src/tracking/outcome.ts', 'src/meta/passive-gate.ts']) {
       expect(fs.existsSync(f), f).toBe(true);
     }
   });

@@ -17,6 +17,7 @@ vi.mock('../../src/ai/cooldown.js', () => ({ CooldownTracker: class {
 } }));
 vi.mock('../../src/ai/concurrency.js', () => ({
   AI_MAX_CONCURRENCY_PER_ACCOUNT: 7, acquireConcurrency: async () => () => {},
+  concurrencyAccountKey: (endpoint: string, apiKey?: string) => `${endpoint}|${apiKey ?? ''}`,
 }));
 vi.mock('../../src/db/redis.js', () => ({ getRedis: () => ({}) }));
 vi.mock('../../src/env.js', () => ({ env: () => ({ HEDGE_DELAY_MS: 0 }) }));

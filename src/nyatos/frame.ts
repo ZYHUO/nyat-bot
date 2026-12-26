@@ -26,6 +26,7 @@
 // judges. Every register is bounded so a busy group cannot blow the budget.
 
 import { logger } from '../shared/logger.js';
+import { beijingClock, formatBeijingClock } from '../shared/beijing-time.js';
 import type { FormattedMessage } from '../shared/types.js';
 import type { CognitiveScope } from '../shared/cognitive-scope.js';
 import { collectConversationField, type ConversationField } from '../agent/conversation-field.js';
@@ -180,9 +181,7 @@ function clampBudget(input?: Partial<FrameBudget>): FrameBudget {
 
 /** One context line. Newlines are inlined so a message cannot forge extra lines. */
 function renderLine(msg: FormattedMessage, botUid: number): string {
-  const when = new Date(msg.timestamp * 1000);
-  const hh = String(when.getHours()).padStart(2, '0');
-  const mm = String(when.getMinutes()).padStart(2, '0');
+  const hhmm = formatBeijingClock(msg.timestamp);
   const who = msg.uid === botUid || msg.role === 'assistant'
     ? '你'
     : (msg.fullName || msg.username || String(msg.uid));
@@ -191,7 +190,7 @@ function renderLine(msg: FormattedMessage, botUid: number): string {
     .replace(/[\x00-\x1f\x7f]/g, '')
     .trim()
     .slice(0, 300);
-  return `[${hh}:${mm} #${msg.messageId}] ${who}: ${text}`;
+  return `[${hhmm} #${msg.messageId}] ${who}: ${text}`;
 }
 
 /**
@@ -404,10 +403,10 @@ export async function buildFrame(input: BuildFrameInput): Promise<Frame> {
   }
 
   // ── clock ──
-  const nowDate = new Date(now * 1000);
+  const bj = beijingClock(now * 1000);
   const clock: Frame['clock'] = {
-    nowIso: `${nowDate.getUTCFullYear()}-${String(nowDate.getUTCMonth() + 1).padStart(2, '0')}-${String(nowDate.getUTCDate()).padStart(2, '0')} ${String(nowDate.getUTCHours()).padStart(2, '0')}:${String(nowDate.getUTCMinutes()).padStart(2, '0')}`,
-    weekday: ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][nowDate.getUTCDay()] ?? '',
+    nowIso: `${bj.y}-${String(bj.m).padStart(2, '0')}-${String(bj.d).padStart(2, '0')} ${String(bj.hour).padStart(2, '0')}:${String(bj.minute).padStart(2, '0')}`,
+    weekday: ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][bj.dow] ?? '',
     triggerAgeSec: Math.max(0, now - input.trigger.timestamp),
     ...(sinceBotSpokeSec === undefined ? {} : { sinceBotSpokeSec }),
   };

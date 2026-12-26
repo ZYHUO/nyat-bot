@@ -12,7 +12,7 @@ import type { FormattedMessage } from '../../../../src/shared/types.js';
 // The conservative direction must win every borderline case.
 
 const BOT_UID = 8392759490;
-const BOT_USERNAME = 'hunhebi_bot';
+const BOT_USERNAME = 'example_nyat_bot';
 
 function msg(over: Partial<FormattedMessage> = {}): FormattedMessage {
   return {

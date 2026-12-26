@@ -10,11 +10,6 @@ const { callWithFallbackMock, checkTalkValueMock, appendHistMock, getHistMock } 
 
 vi.mock('../../../src/ai/fallback.js', () => ({ callWithFallback: callWithFallbackMock }));
 vi.mock('../../../src/pipeline/timing/talk-value.js', () => ({ checkTalkValueThreshold: checkTalkValueMock }));
-// defer.js 引 bullmq producer 链,mock 掉;hasDeferBudget 保持真实语义
-vi.mock('../../../src/pipeline/timing/defer.js', () => ({
-  hasDeferBudget: (deferCount?: number) =>
-    (deferCount ?? 0) < ((envValues['TURN_GATE_DEFER_MAX_REPLAYS'] as number) ?? 1),
-}));
 vi.mock('../../../src/pipeline/timing/gate-history.js', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../../../src/pipeline/timing/gate-history.js')>();
   return { ...orig, appendGateHistory: appendHistMock, getGateHistory: getHistMock };

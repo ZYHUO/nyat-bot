@@ -85,13 +85,7 @@ function parseEnvFlags(): Array<{ name: string; isBool: boolean; defaultTrue: bo
  * 所以它们不是死开关，但守卫**证明不了**——于是把这份名单钉在下面，
  * 多出一个就要求人来看。这比"永远绿灯"强。
  */
-const WEAK_ONLY_READERS: ReadonlySet<string> = new Set([
-  // deliver.ts 里 e.X（e 是从参数/别处拿到的 env 子集，不是本文件 const e = env()）
-  'REPLY_HUMANIZER_SAFE_MODE',
-  'TIMING_WAIT_HINT_ENABLED',
-  'MOOD_TUNE_ENABLED',
-  'TURN_UNANSWERED_REVISIT_ENABLED',
-]);
+const WEAK_ONLY_READERS: ReadonlySet<string> = new Set();
 
 function aliasesIn(src: string): string[] {
   const out = new Set<string>();
@@ -221,7 +215,7 @@ describe('no dead switches', () => {
     expect(flags.filter((f) => f.isBool).length).toBeGreaterThan(150); // 215
     // 抽几个不同段的键，确认不是只读到一个文件
     const names = new Set(flags.map((f) => f.name));
-    for (const k of ['BOT_TOKEN', 'TIMING_GATE_ENABLED', 'CORE_V2_ENABLED', 'AGENT_TASK_SEND_BUDGET', 'VIDEO_DESCRIBE_ENABLED', 'NYATOS_BUDGET_MAX_ACTS']) {
+    for (const k of ['BOT_TOKEN', 'TIMING_GATE_ENABLED', 'CORE_DUAL_WRITE', 'AGENT_TASK_SEND_BUDGET', 'VIDEO_DESCRIBE_ENABLED', 'NYATOS_BUDGET_MAX_ACTS']) {
       expect(names.has(k), `没解析到 ${k}——段文件漏了？`).toBe(true);
     }
   });
@@ -332,23 +326,6 @@ describe('no dead switches', () => {
   // 处理方式和 ALLOWLIST 同款：**故意留着的要写理由**，没写理由的一律算漏配。
   // 这样下一个"父关子开"出现时必须有人决定"是开父还是关子"，不会静默躺着。
   const FAMILIES: Array<[parent: string, children: string[]]> = [
-    // src/pipeline/multiagent/flags.ts: both switches must be on.
-    ['TURN_ACTOR_ENABLED', ['MULTI_AGENT_ENABLED']],
-    ['MULTI_AGENT_ENABLED', [
-      'MULTI_AGENT_MEMORY_ENABLED',
-      'MULTI_AGENT_PERSONA_ENABLED',
-      'MULTI_AGENT_PERSONA_CRITIC_ENABLED',
-      'MULTI_AGENT_DIRECTOR_ENABLED',
-      'MULTI_AGENT_CONTEXT_DIGEST_ENABLED',
-      'MULTI_AGENT_CHAT_SPECIALISTS',
-      'MULTI_AGENT_ROUTE_CONVERGENCE_ENABLED',
-      'MULTI_AGENT_CHECKER_ENABLED',
-      'MULTI_AGENT_CRITIC_ENABLED',
-      // round 74 补：WRITER_SELECTOR 也在 orchestrator.ts:464，同一个父。
-      // 上一轮列 FAMILIES 时漏了它——只看了 orchestrator 里 185/404 两个位置。
-      'WRITER_SELECTOR_ENABLED',
-    ]],
-    ['MULTI_AGENT_CRITIC_ENABLED', ['MULTI_AGENT_CRITIC_ON_LOOKUP']],
     // round 4（v1.0 周期）：subagent 审计扫全库前缀找到的第二族。
     // `STEPFUN_CONSUMER_*` 是那个"8000M/月订阅用起来"的后台引擎，父开关切在
     // `cron/scheduler.ts:387`——**关时连 cron 都不注册**，四个子旗标
@@ -361,10 +338,7 @@ describe('no dead switches', () => {
     ]],
   ];
   /** Existing schema inconsistency only, never an exemption for a deployment candidate. */
-  const DEFAULT_PARENT_GATED: Record<string, string> = {
-    'TURN_ACTOR_ENABLED->MULTI_AGENT_ENABLED':
-      'turn.ts defaults TURN_ACTOR to false while social.ts defaults MULTI_AGENT to true; flags.ts requires both. Track the existing default debt without accepting it in any supplied configuration.',
-  };
+  const DEFAULT_PARENT_GATED: Record<string, string> = {};
   it('self-check：effective 配置没有未解释的父关子开，候选配置不使用历史生产豁免', () => {
     const defaultsOnly = !process.env['NYATBOT_FLAG_AUDIT_ENV'] && !existsSync('.env');
     const offenders = unreachableChildren(FAMILIES, enabledFlags())

@@ -10,7 +10,7 @@ vi.mock('../../../src/env.js', () => ({ env: () => envMock }));
 vi.mock('../../../src/nyatos/frame.js', () => ({
   buildFrame: vi.fn(async () => ({
     schema: 'frame.v1',
-    scope: { visibility: 'chat', chatId: -1002943259956 },
+    scope: { visibility: 'chat', chatId: -1001000000012 },
     asOf: 0,
     identity: { uid: 1, username: 'x', displayName: '啾咪囝' },
     clock: { nowIso: '2026-09-19T05:00:00Z', weekday: '周六', triggerAgeSec: 12, sinceBotSpokeSec: 900 },
@@ -35,7 +35,7 @@ vi.mock('../../../src/nyatos/frame.js', () => ({
 vi.mock('../../../src/bot/bot.js', () => ({
   getBotIdentity: (chatId?: number) => chatId === -(2 ** 52 + 10)
     ? { uid: 2 ** 52 + 11, username: '', displayName: 'QQ喵', nicknames: ['QQ喵'] }
-    : { uid: 8392759490, username: 'hunhebi_bot', displayName: '啾咪囝', nicknames: [] },
+    : { uid: 8392759490, username: 'example_nyat_bot', displayName: '啾咪囝', nicknames: [] },
   getBotDisplayName: (chatId?: number) => chatId === -(2 ** 52 + 10) ? 'QQ喵' : '啾咪囝',
   getBotUid: () => 8392759490,
 }));
@@ -62,7 +62,7 @@ describe('renderRoomAwareness', () => {
     }));
   });
   it('renders the frame into an injectable prompt block', async () => {
-    const r = await renderRoomAwareness({ chatId: -1002943259956, botUid: 8392759490 });
+    const r = await renderRoomAwareness({ chatId: -1001000000012, botUid: 8392759490 });
     expect(r.text).toContain('[这个房间现在什么样]');
     expect(r.text).toContain('[圈子] 3 个人在说');
     // It must tell the model what the block is FOR, or it becomes noise.
@@ -71,7 +71,7 @@ describe('renderRoomAwareness', () => {
   });
 
   it('reports which signals were available (observability)', async () => {
-    const r = await renderRoomAwareness({ chatId: -1002943259956, botUid: 8392759490 });
+    const r = await renderRoomAwareness({ chatId: -1001000000012, botUid: 8392759490 });
     expect(r.signals).toContain('field');
     expect(r.signals).toContain('threads');
     expect(r.signals).toContain('addressed_to_others');
@@ -79,14 +79,14 @@ describe('renderRoomAwareness', () => {
 
   it('does nothing when the flag is off (zero side effects)', async () => {
     envMock.ROOM_AWARENESS_ENABLED = false;
-    const r = await renderRoomAwareness({ chatId: -1002943259956, botUid: 8392759490 });
+    const r = await renderRoomAwareness({ chatId: -1001000000012, botUid: 8392759490 });
     expect(r.text).toBe('');
     expect(r.signals).toEqual([]);
     envMock.ROOM_AWARENESS_ENABLED = true;
   });
 
   it('surfaces the bot own 喵-tail rate as a FACT, not a quota', async () => {
-    const r = await renderRoomAwareness({ chatId: -1002943259956, botUid: 8392759490 });
+    const r = await renderRoomAwareness({ chatId: -1001000000012, botUid: 8392759490 });
     expect(r.text).toContain('你自已的毛病');
     expect(r.text).toContain('拿"喵"收尾');
     // It must stay a fact the model can act on, never a quota or a refusal.
@@ -103,12 +103,12 @@ describe('renderRoomAwareness', () => {
     const mod = await import('../../../src/tracking/self-history.js');
     (mod.getRecentBotTextsInChat as unknown as { mockReturnValueOnce: (v: unknown) => void })
       .mockReturnValueOnce(['那快开啊，别硬扛', '谁看了啊笨', '想得挺美', '别瞎脑补', '路过而已']);
-    const r = await renderRoomAwareness({ chatId: -1002943259956, botUid: 8392759490 });
+    const r = await renderRoomAwareness({ chatId: -1001000000012, botUid: 8392759490 });
     expect(r.text).not.toContain('你自已的毛病');
   });
 
   it('surfaces the bot own impulses (the 1070 recorded verdicts nobody read)', async () => {
-    const r = await renderRoomAwareness({ chatId: -1002943259956, botUid: 8392759490 });
+    const r = await renderRoomAwareness({ chatId: -1001000000012, botUid: 8392759490 });
     expect(r.text).toContain('[你刚才的念头]');
     expect(r.text).toContain('想接话');
     // Its own reasons must be quoted verbatim — the point is that IT sees them.
@@ -124,7 +124,7 @@ describe('renderRoomAwareness', () => {
     (frameMod.buildFrame as unknown as { mockResolvedValueOnce: (v: unknown) => void })
       .mockResolvedValueOnce({
         schema: 'frame.v1',
-        scope: { visibility: 'chat', chatId: -1002943259956 },
+        scope: { visibility: 'chat', chatId: -1001000000012 },
         asOf: 0,
         identity: { uid: 1, username: 'x', displayName: '啾咪囝' },
         clock: { nowIso: 'x', weekday: '六', triggerAgeSec: 1 },
@@ -135,7 +135,7 @@ describe('renderRoomAwareness', () => {
         recentLines: [],
         unknowns: [],
       });
-    const r = await renderRoomAwareness({ chatId: -1002943259956, botUid: 8392759500 });
+    const r = await renderRoomAwareness({ chatId: -1001000000012, botUid: 8392759500 });
     expect(r.text).not.toContain('[你刚才的念头]');
   });
 
@@ -143,7 +143,7 @@ describe('renderRoomAwareness', () => {
     const frameMod = await import('../../../src/nyatos/frame.js');
     (frameMod.buildFrame as unknown as { mockRejectedValueOnce: (e: unknown) => void })
       .mockRejectedValueOnce(new Error('qdrant down'));
-    const r = await renderRoomAwareness({ chatId: -1002943259956, botUid: 8392759490 });
+    const r = await renderRoomAwareness({ chatId: -1001000000012, botUid: 8392759490 });
     // Unavailable awareness must never break the task — just skip the injection.
     expect(r.text).toBe('');
     expect(r.signals).toEqual([]);

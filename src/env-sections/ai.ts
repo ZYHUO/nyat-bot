@@ -20,6 +20,14 @@ import { z } from 'zod';
 import { booleanFromEnv } from './_shared.js';
 
 export const aiSection = {
+  // Smart Group routing — parsed here so every caller sees the same validated config.
+  SMART_GROUP_ENABLED: booleanFromEnv.default(false),
+  SMART_GROUP_STRATEGY: z.enum(['best-latency', 'cost-first', 'round-robin']).default('best-latency'),
+  SMART_GROUP_WINDOW: z.coerce.number().int().min(1).max(1000).default(10),
+  SMART_GROUP_RR_INTERVAL_SEC: z.coerce.number().int().min(1).max(86400).default(300),
+  SMART_GROUP_AUTO_ASSIGN: booleanFromEnv.default(false),
+  SMART_GROUP_DIVERSIFY_UPSTREAM: booleanFromEnv.default(true),
+  SMART_GROUP_ACCOUNT_FALLBACK: booleanFromEnv.default(true),
   // round 198：**每个 model 的在飞上限**（并发限流的原子那一半）。
   //
   // 已验证的根因：1275 次 concurrent-limit 报错里，**178 次是「同一秒内同一个
@@ -40,6 +48,14 @@ export const aiSection = {
   // Off preserves the legacy admission policy; heartbeat tasks supply background context.
   AI_WORKLOAD_BUDGET_ENABLED: booleanFromEnv.default(false),
   AI_MAX_BACKGROUND_INFLIGHT_PER_MODEL: z.coerce.number().int().min(0).max(15).default(1),
+  // S06：一条 callWithFallback 逻辑调用的总墙钟上限（ms）。
+  // 0 = 关闭（默认，保持既有行为）：每个 per-attempt timeout 独立叠加，
+  // 3 跳 × 20s 的尾延迟不可控。>0 时到点整条调用以 AI_CALL_DEADLINE 结束，
+  // 且不再尝试后续 backup。strict 路径自带 45s 合同，不受此项影响。
+  AI_CALL_DEADLINE_MS: z.coerce.number().int().min(0).max(600_000).default(0),
+  // S06：一条逻辑调用最多真实发起的 provider 请求数（含 hedge 那一跳）。
+  // 0 = 不限制（默认，保持既有行为）；= 1 时自动禁用 hedge。
+  AI_MAX_ATTEMPTS_PER_CALL: z.coerce.number().int().min(0).max(16).default(0),
   JEV_ENABLED: booleanFromEnv.default(false),
   // Jev 结构化判断总开关。默认关：开了会影响用户等待路径上的延迟，先灰度再放开。
   // lfree relay 的系统 one 端点基址（不带 /v1/systemone，代码自己拼）。

@@ -27,12 +27,11 @@ Meta → isolated JavaScript → scoped capability RPC, bound to the release SHA
 Its capabilities are test doubles; it sends no Telegram message and does not
 establish real-user delivery. The deployment evidence records the actual results.
 
-Full takeover uses `META_SUBAGENT_ENABLED=true`,
-`CODEACT_ISOLATION_ENABLED=true` and empty `META_SUBAGENT_CHAT_IDS` (all chats).
+Meta is the sole runtime and always requires `CODEACT_ISOLATION_ENABLED=true`.
 Startup requires a successful real isolation preflight and a positive activation
 timestamp. Earlier queued tasks, callbacks, defer records and wait anchors are
 held for audit instead of replayed. The cutoff stays fixed across ordinary
-service restarts. Defaults remain off for other installations. See
+service restarts. See
 [upstream documentation](https://github.com/containers/bubblewrap) and
 [the option reference](https://github.com/containers/bubblewrap/blob/v0.13.1/bwrap.xml).
 

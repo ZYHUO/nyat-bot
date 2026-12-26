@@ -20,8 +20,8 @@ flowchart TB
   subgraph host [Host_src]
     bot[bot_ingress]
     queue[queue]
-    pipeline[pipeline_Heart_Turn]
-    meta[meta_subagent]
+    meta[meta_attention_codeact]
+    pipeline[pipeline_commands_and_shared]
     cron[cron]
   end
   subgraph pkg [packages]
@@ -30,14 +30,18 @@ flowchart TB
     ai_future["@nyat/ai later"]
   end
   bot --> queue
-  queue --> pipeline
-  bot --> meta
-  pipeline --> nyatdb
+  queue --> meta
   meta --> ctx
-  pipeline --> ai_future
+  bot --> pipeline
+  meta --> nyatdb
+  pipeline --> nyatdb
   meta --> ai_future
   cron --> ai_future
 ```
+
+> 生产主链：**Ingress → queue → Attention → Meta Session/CodeAct → host send**。
+> Legacy judge→gate→retriever→reply、Turn Actor 与 Heart 已退役；`pipeline/` 只保留
+> 命令/主动发言/共享 persona 与工具等仍被 Meta 调用的模块。
 
 ## 部门划分（宿主 `src/`）
 
@@ -45,8 +49,8 @@ flowchart TB
 |------|------|------|------------|
 | **Host / Wiring** | `index.ts`, `startup/`, `env.ts` | 进程启动、旗标、装配 | 永不拆外仓 |
 | **Bot IO** | `bot/`, `ingress/` | grammY、收发、webhook/polling | 晚 |
-| **Queue** | `queue/` | BullMQ、turn 调度、锁 | 晚 |
-| **Cognition** | `pipeline/` | Heart / Turn / judge / reply / timing / tools | **不拆**（核心） |
+| **Queue** | `queue/` | BullMQ 消息任务、chat 锁 | 晚 |
+| **Cognition** | `pipeline/` | 命令/主动发言复用的 reply、judge rules、timing FSM、tools | **不拆**（核心） |
 | **Orchestration** | `meta/`, `subagent/`；薄适配 `context-engine/` | Attention → Meta CodeAct → Subagent | context-engine 已进 `@nyat/context-engine` |
 | **AI Router** | `ai/` | `callWithFallback`、provider、labels | 二期候选 `@nyat/ai` |
 | **Memory** | `memory/` | Qdrant、重要度、visibility | 三期 |

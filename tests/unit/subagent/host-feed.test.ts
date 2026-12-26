@@ -2,9 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // host web.feed：本地 RSS 谈资库读取（找分享过的新闻的出处先翻本地）。
 
-const MASTER = 6251541967;
+const MASTER = 1000000001;
 
-const redisKeys = vi.fn(async () => ['xxb:rss:fuel:-1002450361141']);
+const redisKeys = vi.fn(async () => ['xxb:rss:fuel:-1001000000011']);
 const redisLrange = vi.fn(async () => [
   JSON.stringify({ title: '全球首款全自主打网球机器人亮相', link: 'https://example.com/a', source: 'IT之家' }),
   JSON.stringify({ title: '第二届世界人形机器人运动会开幕', source: 'IT之家' }),
@@ -69,7 +69,7 @@ vi.mock('../../../src/metrics/social-ledger.js', () => ({ recordReplySent: vi.fn
 describe('host web.feed（本地 RSS 谈资库）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    redisKeys.mockResolvedValue(['xxb:rss:fuel:-1002450361141']);
+    redisKeys.mockResolvedValue(['xxb:rss:fuel:-1001000000011']);
     redisLrange.mockResolvedValue([
       JSON.stringify({ title: '全球首款全自主打网球机器人亮相', link: 'https://example.com/a', source: 'IT之家' }),
       JSON.stringify({ title: '第二届世界人形机器人运动会开幕', source: 'IT之家' }),

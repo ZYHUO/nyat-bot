@@ -52,18 +52,28 @@ export const innerStateSchema = z.object({
 }).strict();
 export type InnerState = z.infer<typeof innerStateSchema>;
 
+export const AFFECT_KINDS = [
+  'joy', 'hurt', 'disappointment', 'relief', 'frustration', 'curiosity', 'loneliness',
+  'pride', 'shame', 'guilt', 'embarrassment', 'anxiety', 'disgust', 'envy', 'calm',
+  'bittersweet', 'vulnerable', 'mixed',
+] as const;
+const affectKindSchema = z.enum(AFFECT_KINDS);
+
 export const affectEpisodeSchema = z.object({
   schema: z.literal('affect_episode.v1'),
   id: z.string().trim().min(1).max(160),
   scope: cognitiveScopeSchema,
-  kind: z.enum(['joy', 'hurt', 'relief', 'frustration', 'curiosity', 'loneliness', 'pride', 'shame', 'calm', 'mixed']),
+  kind: affectKindSchema,
+  secondaryKind: affectKindSchema.optional(),
   intensity: z.number().min(0).max(1),
   valence: z.number().min(-1).max(1),
   arousal: z.number().min(0).max(1),
   startedAt: z.number().int().positive(),
   updatedAt: z.number().int().positive(),
+  expiresAt: z.number().int().positive().optional(),
   status: z.enum(['active', 'resolved', 'superseded']),
   triggerEventIds: z.array(z.string().trim().min(1).max(240)).max(32),
+  state: z.string().trim().min(1).max(240).optional(),
   expressionState: z.string().trim().min(1).max(240).optional(),
   resolution: z.string().trim().min(1).max(240).optional(),
 }).strict();

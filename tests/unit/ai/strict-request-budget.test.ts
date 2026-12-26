@@ -12,12 +12,13 @@ vi.mock('../../../src/ai/cooldown.js', () => ({ CooldownTracker: class {
   isCoolingDown = async () => f.cooling; getRemainingSeconds = async () => f.cooling ? 1 : 0;
   recordSuccess = async () => {}; recordFailure = f.recordFailure; setCooldown = async () => {};
 } }));
-vi.mock('../../../src/ai/concurrency.js', () => ({ AI_MAX_CONCURRENCY_PER_ACCOUNT: 7,
+vi.mock('../../../src/ai/concurrency.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../src/ai/concurrency.js')>(),
   acquireConcurrency: async () => { await f.acquired(); return () => {}; } }));
 vi.mock('../../../src/db/redis.js', () => ({ getRedis: () => ({ incr: async () => 1, decr: async () => 0, expire: async () => 1 }) }));
 vi.mock('../../../src/env.js', () => ({ env: () => ({ AI_WORKLOAD_BUDGET_ENABLED: false, AI_MAX_INFLIGHT_PER_MODEL: 8, HEDGE_DELAY_MS: f.hedgeDelay }) }));
 vi.mock('../../../src/shared/logger.js', () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
-vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn() }));
+vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn(), observeHistogram: vi.fn() }));
 vi.mock('../../../src/ai/events.js', () => ({ emitLlmResult: vi.fn(), emitLlmError: vi.fn() }));
 import { callWithFallback } from '../../../src/ai/fallback.js';
 import { callModel, __resetTruncatingLabelsForTest } from '../../../src/ai/provider.js';

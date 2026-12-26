@@ -111,7 +111,7 @@ export function createTask(input: {
   // maxRounds 未显式传入时读 env（TASK_MAX_ROUNDS，默认 6）。
   //
   // 2026-09-21：这个旗标声明了而全仓库没有一处读它——唯一的调用方
-  // （pipeline/judge/task-trigger.ts 的 createTask）不传 maxRounds，
+  // （旧 pipeline/judge/task-trigger.ts 已退役删除）不传 maxRounds，
   // 于是永远落在这里的硬编码 6。值恰好等于旗标默认值，接上不改变行为。
   const maxRounds = input.maxRounds ?? readMaxRounds();
   const scope = resolveConversationScope(input.chatId);

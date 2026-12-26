@@ -1,8 +1,7 @@
 // ────────────────────────────────────────
 // Smart Group — 智能 provider 选路 (opt-in, default OFF)
 //
-// 直接读 process.env（不经 zod env()），连已有的 .env SMART_GROUP_* 无需走 schema。
-// 在 fallback.ts 的 labelNames 循环前调用，按健康度/延迟/成本重排候选。
+// 配置统一经 env() schema 校验；fallback 在候选循环前按健康度/延迟/成本重排。
 // 不 disrupt 现有 fallback 链；smart group 关时 labelNames 保持 .env 原序。
 //
 // 策略：
@@ -14,10 +13,9 @@
 // ────────────────────────────────────────
 
 import type { AILabel } from './types.js';
+import { env } from '../env.js';
 import { getRedis } from '../db/redis.js';
 import { logger } from '../shared/logger.js';
-
-// ─── Types ───────────────────────────────────────────────────────────────────
 
 export type Strategy = 'best-latency' | 'cost-first' | 'round-robin';
 
@@ -39,16 +37,6 @@ interface SmartGroupConfig {
    */
   accountFallback: boolean;
 }
-
-const DEFAULT_CONFIG: SmartGroupConfig = {
-  enabled: false,
-  strategy: 'best-latency',
-  windowSize: 10,
-  rrIntervalSec: 300,
-  autoAssign: false,
-  diversifyUpstream: true,
-  accountFallback: true,
-};
 
 interface LabelHealth {
   healthy: boolean;
@@ -72,20 +60,18 @@ interface LabelHealth {
 
 const memoryHealth = new Map<string, LabelHealth>();
 
-// ─── Config (process.env, no zod) ─────────────────────────────────────────
+// ─── Config (validated env schema) ───────────────────────────────────────────
 
 function getConfig(): SmartGroupConfig {
-  const raw = process.env.SMART_GROUP_STRATEGY as Strategy | undefined;
+  const config = env();
   return {
-    enabled: process.env.SMART_GROUP_ENABLED === 'true',
-    strategy: raw && ['best-latency', 'cost-first', 'round-robin'].includes(raw)
-      ? raw
-      : DEFAULT_CONFIG.strategy,
-    windowSize: parseInt(process.env.SMART_GROUP_WINDOW ?? '10', 10),
-    rrIntervalSec: parseInt(process.env.SMART_GROUP_RR_INTERVAL ?? '300', 10),
-    autoAssign: process.env.SMART_GROUP_AUTO_ASSIGN === 'true',
-    diversifyUpstream: process.env.SMART_GROUP_DIVERSIFY_UPSTREAM !== 'false',
-    accountFallback: process.env.SMART_GROUP_ACCOUNT_FALLBACK !== 'false',
+    enabled: config.SMART_GROUP_ENABLED,
+    strategy: config.SMART_GROUP_STRATEGY,
+    windowSize: config.SMART_GROUP_WINDOW,
+    rrIntervalSec: config.SMART_GROUP_RR_INTERVAL_SEC,
+    autoAssign: config.SMART_GROUP_AUTO_ASSIGN,
+    diversifyUpstream: config.SMART_GROUP_DIVERSIFY_UPSTREAM,
+    accountFallback: config.SMART_GROUP_ACCOUNT_FALLBACK,
   };
 }
 

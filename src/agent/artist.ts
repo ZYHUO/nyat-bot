@@ -3,14 +3,19 @@
 //
 // 背景：主 agent 用 PIL 涂鸦的券/图太丑（默认字体、色块堆砌、无构图）。
 // 这里的做法：教学 prompt 把 SVG 手艺喂给一个专职 LLM 调用（ARTIST_USAGE 路由），
-// 产出 SVG → 校验（XML 合法 + 安全禁令）→ sharp(librsvg) 光栅化成 PNG。
+// 产出 SVG → 校验（XML 合法 + 安全禁令）→ 宿主 librsvg/ffmpeg 光栅化成 PNG。
 // SVG 是矢量文本格式，强代码模型写得动；librsvg 渲染渐变/柔影/圆角的质量
 // 远超模型手撸 PIL 像素。
 // ────────────────────────────────────────
 
 import { XMLValidator } from 'fast-xml-parser';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { env } from '../env.js';
 import { logger } from '../shared/logger.js';
+import { logTextMeta } from '../shared/log-text.js';
 
 /**
  * 教学 prompt —— 「教一下怎么画图」的本体。
@@ -117,18 +122,73 @@ export function sanitizeSvg(raw: string): string | null {
   return svg;
 }
 
-/** sharp(librsvg) 光栅化。density 144 ≈ 2x 超采样，发 Telegram 照片够清晰。 */
+function svgDimensions(svg: string): { width: number; height: number } {
+  const root = svg.match(/<svg\b[^>]*>/i)?.[0] ?? '';
+  const width = Number(root.match(/\bwidth\s*=\s*["'](\d+)/i)?.[1] ?? DEFAULT_W);
+  const height = Number(root.match(/\bheight\s*=\s*["'](\d+)/i)?.[1] ?? DEFAULT_H);
+  return {
+    width: Number.isFinite(width) && width > 0 ? width : DEFAULT_W,
+    height: Number.isFinite(height) && height > 0 ? height : DEFAULT_H,
+  };
+}
+
+async function rasterizeWithFfmpeg(
+  svg: string,
+  width: number,
+  height: number,
+): Promise<Buffer> {
+  const directory = mkdtempSync(join(tmpdir(), 'nyatbot-artist-'));
+  const source = join(directory, 'artwork.svg');
+  try {
+    writeFileSync(source, svg, { mode: 0o600 });
+    const binary = existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : (env().VIDEO_FFMPEG_PATH || 'ffmpeg');
+    const png = await new Promise<Buffer>((resolve, reject) => {
+      const child = spawn(binary, [
+        '-hide_banner', '-loglevel', 'error',
+        '-width', String(width), '-height', String(height),
+        '-i', source, '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', 'pipe:1',
+      ], { stdio: ['ignore', 'pipe', 'pipe'] });
+      const chunks: Buffer[] = [];
+      let stderr = '';
+      child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
+      child.stderr.on('data', (chunk: Buffer) => {
+        stderr = (stderr + chunk.toString()).slice(-2000);
+      });
+      child.on('error', reject);
+      child.on('close', (code) => {
+        if (code === 0) resolve(Buffer.concat(chunks));
+        else reject(new Error(`ffmpeg_rasterize_failed:${stderr || code}`));
+      });
+    });
+    return png;
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+/** Prefer the host librsvg build; sharp is a portability fallback on AVX2 hosts. */
 async function rasterize(svg: string): Promise<{ png: Buffer; width: number; height: number }> {
+  const base = svgDimensions(svg);
+  const scale = Math.min(2, MAX_EDGE / base.width, MAX_EDGE / base.height);
+  const width = Math.max(1, Math.round(base.width * scale));
+  const height = Math.max(1, Math.round(base.height * scale));
+  try {
+    const png = await rasterizeWithFfmpeg(svg, width, height);
+    return { png, width, height };
+  } catch (err) {
+    logger.debug({ err }, 'artist ffmpeg rasterization unavailable; trying sharp');
+  }
+
   const sharp = (await import('sharp')).default;
   const img = sharp(Buffer.from(svg, 'utf8'), { density: 144 });
   const meta = await img.metadata();
-  let w = meta.width ?? DEFAULT_W;
-  let h = meta.height ?? DEFAULT_H;
+  let w = meta.width ?? base.width;
+  let h = meta.height ?? base.height;
   if (w > MAX_EDGE || h > MAX_EDGE) {
     img.resize({ width: MAX_EDGE, height: MAX_EDGE, fit: 'inside' });
-    const scale = Math.min(MAX_EDGE / w, MAX_EDGE / h);
-    w = Math.round(w * scale);
-    h = Math.round(h * scale);
+    const fallbackScale = Math.min(MAX_EDGE / w, MAX_EDGE / h);
+    w = Math.round(w * fallbackScale);
+    h = Math.round(h * fallbackScale);
   }
   const png = await img.png().toBuffer();
   return { png, width: w, height: h };
@@ -196,7 +256,7 @@ export async function drawArtwork(
         const { sandboxWriteBinary, sandboxWriteFile } = await import('../sandbox/files.js');
         const svgRel = (await sandboxWriteFile(`art/${stamp}.svg`, svg)).path;
         const pngRel = (await sandboxWriteBinary(`art/${stamp}.png`, png)).path;
-        logger.info({ description: clean.slice(0, 60), attempt, width, height }, 'artist artwork done');
+        logger.info({ ...logTextMeta(clean, 60), attempt, width, height }, 'artist artwork done');
         return { pngPath: pngRel, svgPath: svgRel, width, height };
       } catch (err) {
         lastError = `rasterize_failed:${err instanceof Error ? err.message : String(err)}`;
@@ -214,6 +274,6 @@ export async function drawArtwork(
     );
     logger.info({ attempt, lastError }, 'artist draft rejected, asking for repair');
   }
-  logger.warn({ description: clean.slice(0, 60), lastError }, 'artist failed after repair round');
+  logger.warn({ ...logTextMeta(clean, 60), lastError }, 'artist failed after repair round');
   return { error: lastError };
 }

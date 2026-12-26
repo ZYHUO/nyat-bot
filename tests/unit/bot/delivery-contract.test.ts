@@ -10,7 +10,7 @@ vi.mock('../../../src/tracking/reply-activity.js', () => ({ recordBotReply: vi.f
 vi.mock('../../../src/agent/reverse-valve.js', () => ({ recordBotMessageForConnectivity: vi.fn(async () => {}) }));
 vi.mock('../../../src/meta/answered.js', () => ({ markMessageAnswered: mocks.markAnswered }));
 vi.mock('../../../src/shared/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() } }));
-vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn() }));
+vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn(), observeHistogram: vi.fn() }));
 vi.mock('../../../src/platform/outbound.js', () => ({
   platformConversation: mocks.platform, sendPlatformText: mocks.qq,
   rejectUnsupportedPlatformAction: vi.fn(),

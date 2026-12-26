@@ -28,6 +28,7 @@ function init(db: Database.Database): void {
     CREATE TABLE reputation_log (id INTEGER PRIMARY KEY, created_at INTEGER);
     CREATE TABLE fate_history (id INTEGER PRIMARY KEY, created_at DATETIME);
     CREATE TABLE daily_stats (chat_id INTEGER, date TEXT, total_messages INTEGER);
+    CREATE TABLE daily_stats_active_users (chat_id INTEGER, date TEXT, uid INTEGER);
     CREATE TABLE reply_reflections (chat_id INTEGER PRIMARY KEY, updated_at INTEGER);
   `);
 }
@@ -64,14 +65,17 @@ describe('pruneLogRetention (#40)', () => {
     expect(count('fate_history')).toBe(1);
   });
 
-  it('prunes daily_stats and reply_reflections at the 180d window', () => {
+  it('prunes daily_stats, daily_stats_active_users and reply_reflections at the 180d window', () => {
     testDb.prepare('INSERT INTO daily_stats (chat_id, date, total_messages) VALUES (1, ?, 1)').run(daysAgoDate(181));
     testDb.prepare('INSERT INTO daily_stats (chat_id, date, total_messages) VALUES (1, ?, 1)').run(daysAgoDate(179));
+    testDb.prepare('INSERT INTO daily_stats_active_users (chat_id, date, uid) VALUES (1, ?, 1)').run(daysAgoDate(181));
+    testDb.prepare('INSERT INTO daily_stats_active_users (chat_id, date, uid) VALUES (1, ?, 1)').run(daysAgoDate(179));
     testDb.prepare('INSERT INTO reply_reflections (chat_id, updated_at) VALUES (1, ?)').run(daysAgoSec(181));
     testDb.prepare('INSERT INTO reply_reflections (chat_id, updated_at) VALUES (2, ?)').run(daysAgoSec(10));
 
     pruneLogRetention();
     expect(count('daily_stats')).toBe(1);
+    expect(count('daily_stats_active_users')).toBe(1);
     expect(count('reply_reflections')).toBe(1);
   });
 

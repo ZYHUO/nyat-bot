@@ -31,9 +31,10 @@ describe('撞名守卫的可观测性', () => {
     expect(s).toContain('incrCounter');
   });
 
-  it('③ 带了 preview（能看出拦的是不是闲聊提词）', () => {
+  it('③ 带了日志文本指纹（默认不落正文，诊断片段由 flag 控制）', () => {
     const s = fs.readFileSync(SRC, 'utf8');
-    expect(s).toContain('preview: text.slice(0, 60)');
+    expect(s).toContain('logTextMeta(text, 60)');
+    expect(s).not.toContain('preview: text.slice(0, 60)');
   });
 
   it('④ 行为没变：仍返回 unsure（回落 LLM judge）', () => {

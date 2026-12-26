@@ -151,7 +151,7 @@ describe('接线：这个函数真的在生产路径上被调用', () => {
   });
 
   it('executor 把 learnedBlock 作为 ephemeral 段传进 engine.assemble', () => {
-    const src = readFileSync('src/subagent/executor.ts', 'utf8');
+    const src = readFileSync('src/subagent/prompt-assembly.ts', 'utf8');
     expect(src).toMatch(/ephemeralText\('sub-learned',\s*learnedBlock\)/);
   });
 });

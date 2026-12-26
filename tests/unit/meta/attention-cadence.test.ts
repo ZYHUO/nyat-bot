@@ -3,12 +3,13 @@ import { MetaRedisFixture } from '../../helpers/meta-redis.js';
 import type { AttentionItem } from '../../../src/meta/types.js';
 
 const mocks = vi.hoisted(() => ({ redis: vi.fn(), tick: vi.fn(), batches: [] as AttentionItem[][],
-  config: { META_L0_COALESCE_MS: 2800, META_ATTENTION_TOP_N: 20, META_DIRECT_COALESCE_MS: 0, META_DIRECT_COALESCE_MAX_MS: 2000 },
+  config: { META_L0_COALESCE_MS: 2800, META_ATTENTION_TOP_N: 20, META_DIRECT_COALESCE_MS: 0, META_DIRECT_COALESCE_MAX_MS: 2000,
+    META_PASSIVE_COALESCE_BOUNDED_ENABLED: false, META_PASSIVE_COALESCE_MAX_MS: 4000, META_BUSY_REQUEUE_BATCH_ENABLED: false },
 }));
 vi.mock('../../../src/db/redis.js', () => ({ getRedis: mocks.redis }));
 vi.mock('../../../src/env.js', () => ({ env: () => mocks.config }));
 vi.mock('../../../src/shared/logger.js', () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } }));
-vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn() }));
+vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn(), observeHistogram: vi.fn() }));
 vi.mock('../../../src/meta/loop.js', () => ({ metaTick: mocks.tick }));
 // Real SQLite recall behavior is covered by onebot-cadence; this suite isolates
 // scheduling and Redis marker races without requiring platform identities.
@@ -32,6 +33,8 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2026-11-14T12:00:00Z'));
   _resetAttentionAccumulator();
   mocks.config.META_DIRECT_COALESCE_MS = 0; mocks.config.META_DIRECT_COALESCE_MAX_MS = 2000;
+  mocks.config.META_PASSIVE_COALESCE_BOUNDED_ENABLED = false; mocks.config.META_PASSIVE_COALESCE_MAX_MS = 4000;
+  mocks.config.META_BUSY_REQUEUE_BATCH_ENABLED = false;
   mocks.batches.length = 0;
   mocks.tick.mockReset();
   mocks.tick.mockImplementation(async () => { mocks.batches.push(await getAttentionAccumulator().flush()); });
@@ -84,6 +87,17 @@ describe('shared QQ/Telegram Attention cadence', () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(mocks.batches.flat().map(item => item.messageId)).toEqual([31, 32]);
     expect(await getAttentionAccumulator().size()).toBe(0);
+  });
+
+  it('adapts the passive quiet window to the observed chat rate', async () => {
+    await add(-111, 35, 'L1');
+    for (let messageId = 36; messageId <= 40; messageId++) await add(-222, messageId, 'L1');
+    expect(await getAttentionAccumulator().flush()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2800);
+    expect(mocks.batches.flat().map(item => item.messageId)).toEqual([35]);
+    expect(await getAttentionAccumulator().peek()).toHaveLength(5);
+    await vi.advanceTimersByTimeAsync(2800);
+    expect(mocks.batches.flat().map(item => item.messageId).sort((a, b) => a - b)).toEqual([35, 36, 37, 38, 39, 40]);
   });
 
   it('reset cancels an outstanding wake rather than waking a new accumulator', async () => {
@@ -156,8 +170,48 @@ describe('optional direct-message burst window', () => {
   });
 });
 
+describe('bounded passive wait and batched busy requeue', () => {
+  it('releases a continuous passive burst at the hard maximum wait', async () => {
+    mocks.config.META_PASSIVE_COALESCE_BOUNDED_ENABLED = true;
+    mocks.config.META_PASSIVE_COALESCE_MAX_MS = 4000;
+    await add(QQ_GROUP, 61, 'L1');
+    expect(await getAttentionAccumulator().flush()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1500); await add(QQ_GROUP, 62, 'L1');
+    await vi.advanceTimersByTimeAsync(1500); await add(QQ_GROUP, 63, 'L1');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(mocks.batches.flat().map(item => item.messageId)).toEqual([61, 62, 63]);
+    expect(await getAttentionAccumulator().size()).toBe(0);
+  });
+
+  it('writes a busy batch with one pipeline and keeps all items addressable', async () => {
+    mocks.config.META_BUSY_REQUEUE_BATCH_ENABLED = true;
+    const multi = vi.spyOn(redis, 'multi');
+    const items: AttentionItem[] = [71, 72, 73].map(messageId => ({
+      id: `busy-${messageId}`, chatId: QQ_GROUP, messageId, layer: 'L0', pressure: 100,
+      reason: 'direct:mention', createdAt: Date.now(),
+    }));
+    await getAttentionAccumulator().requeue(items);
+    expect(multi).toHaveBeenCalledOnce();
+    expect((await getAttentionAccumulator().peek()).map(item => item.id).sort())
+      .toEqual(items.map(item => item.id).sort());
+    expect(getAttentionAccumulator().localSize()).toBe(0);
+  });
+
+  it('retains the whole busy batch locally when the pipeline fails', async () => {
+    mocks.config.META_BUSY_REQUEUE_BATCH_ENABLED = true;
+    vi.spyOn(redis, 'multi').mockImplementationOnce(() => { throw new Error('synthetic redis down'); });
+    const items: AttentionItem[] = [81, 82].map(messageId => ({
+      id: `busy-${messageId}`, chatId: QQ_GROUP, messageId, layer: 'L0', pressure: 100,
+      reason: 'direct:mention', createdAt: Date.now(),
+    }));
+    await getAttentionAccumulator().requeue(items);
+    expect(getAttentionAccumulator().localSize()).toBe(2);
+  });
+});
+
 describe('answered markers stay consistent after a queued message is sent', () => {
   it.each([QQ_GROUP, -123])('flush and requeue exclude current timestamp marks (%s)', async chatId => {
+    mocks.config.META_BUSY_REQUEUE_BATCH_ENABLED = true;
     await add(chatId, 51);
     await add(chatId, 52);
     // The send completed after ingress, so only flush's batch read can reject it.

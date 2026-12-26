@@ -124,7 +124,7 @@ async function main() {
       continue;
     }
     const room = await recentChatTranscript(s.chatId, s.messageId, 6);
-    const mentionsBot = /(啾咪|本喵|@?hunhebi_bot|猫猫|bot)/i.test(text);
+    const mentionsBot = /(啾咪|本喵|@?example_nyat_bot|猫猫|bot)/i.test(text);
     const state =
       `最近这个群在聊：\n${room}\n\n` +
       `要判定的这条消息：${text}\n` +

@@ -121,6 +121,21 @@ export interface AICallOptions {
    */
   maxTimeoutMs?: number;
   /**
+   * 整条逻辑调用（所有 attempt + hedge + 冷却/在飞等待）的墙钟上限（ms）。
+   * 未传时读 env `AI_CALL_DEADLINE_MS`（0 = 关闭，保持旧行为）。
+   * 到点后整条调用以 `AI_CALL_DEADLINE` 结束，不再尝试后续 backup，
+   * 也不把 deadline abort 记成 provider 失败/冷却。strict 路径
+   * （beforeProviderRequest）自带 45s 合同，忽略此项。
+   */
+  totalTimeoutMs?: number;
+  /**
+   * 一条逻辑调用最多真实发起的 provider 请求数（含 hedge 那一跳）。
+   * 未传时读 env `AI_MAX_ATTEMPTS_PER_CALL`（0 = 不限制，保持旧行为）。
+   * 预算用尽后返回最后一个错误；= 1 时自动禁用 hedge。
+   * strict 路径（beforeProviderRequest）由 STRICT_AI_MAX_REQUESTS 管，忽略此项。
+   */
+  maxAttempts?: number;
+  /**
    * 全链都在冷却时，等最短的那个醒来再试一次。
    *
    * 2026-09-21 加。`callWithFallback` 默认只在**没有** maxTimeoutMs / signal 时才等

@@ -23,6 +23,11 @@ export const infraSection = {
   BOT_USERNAME: z.string().min(1).default('xxb_bot'),
   // Roll out after migration; stores complete accepted input and unstarted QQ batches.
   DURABLE_INGRESS_ENABLED: booleanFromEnv.default(false),
+  // Terminal payload archival is opt-in; unresolved and never-started input is never pruned.
+  INBOX_RETENTION_ENABLED: booleanFromEnv.default(false),
+  INBOX_ARCHIVE_AFTER_MS: z.coerce.number().int().min(0).max(31_536_000_000).default(86_400_000),
+  INBOX_ARCHIVE_RETAIN_MS: z.coerce.number().int().min(86_400_000).max(31_536_000_000).default(2_592_000_000),
+  INBOX_ARCHIVE_MAX_ROWS: z.coerce.number().int().min(1).max(10_000_000).default(100_000),
 
   // QQ via an explicitly configured OneBot v11 forward WebSocket client.
   // Off until the external QQ client has been installed and logged in.
@@ -49,6 +54,11 @@ export const infraSection = {
 
   // SQLite
   SQLITE_PATH: z.string().default('./data/xxb.db'),
+  // correctness guard: only one process may open the authority database for writing.
+  SQLITE_AUTHORITY_LOCK_ENABLED: booleanFromEnv.default(false),
+  // periodic passive WAL checkpoint; safe to run while the bot is serving.
+  SQLITE_WAL_CHECKPOINT_ENABLED: booleanFromEnv.default(false),
+  SQLITE_WAL_CHECKPOINT_INTERVAL_SEC: z.coerce.number().int().min(60).max(86400).default(300),
 
   // Qdrant (vector memory) — zod-coerced; a non-numeric QDRANT_PORT now fails
   // validation at startup instead of producing `port: NaN` at connect time.
@@ -133,7 +143,9 @@ export const infraSection = {
   //
   // 想放到别处就设这个变量；想全关就指向一个不存在的目录（loader 静默跳过）。
   SKILLS_DIR: z.string().default('./skills'),
-  // Plugin market is opt-in. Installed bundles are data-only JSON under PLUGIN_STATE_DIR.
+  // Mods unify data-only skills and MCP servers. Legacy plugin flags remain compatible.
+  MODS_SYSTEM_ENABLED: booleanFromEnv.default(false),
+  MODS_DIR: z.string().default('./mods'),
   PLUGIN_SYSTEM_ENABLED: booleanFromEnv.default(false),
   PLUGIN_ADMIN_UIDS: z.string().default('').transform(value => value.split(',').map(item => Number(item.trim()))
     .filter(id => Number.isSafeInteger(id) && id > 0)),
@@ -145,8 +157,8 @@ export const infraSection = {
   PLUGIN_MCP_ALLOWED_ENV: z.string().default('').transform(value => value.split(',').map(item => item.trim())
     .filter(item => MCP_ENV_GRANT_PATTERN.test(item))),
   PLUGIN_STATE_DIR: z.string().default('./data/plugins'),
-  // Public catalog is independent from local plugin administration. Submissions
-  // are published only after deterministic + AI review and owner approval.
+  // Private, self-hosted mod catalog. Imports are admin-only and published only
+  // after deterministic + AI review and owner approval; nothing is uploaded to GitHub.
   PLUGIN_MARKETPLACE_ENABLED: booleanFromEnv.default(false),
   PLUGIN_MARKETPLACE_ADMIN_TOKEN: z.string().default('').refine(value => value === '' || value.length >= 16,
     'plugin marketplace admin token must be at least 16 characters'),
@@ -159,13 +171,6 @@ export const infraSection = {
   XAI_API_KEY: z.string().optional(),
   XAI_SEARCH_BASE_URL: z.string().url().default('https://new-api-zhcm.onrender.com/v1'),
   XAI_SEARCH_MODEL: z.string().default('grok-4.3-fast'),
-  // Gemini 联网搜索(Google Search grounding,AI Studio key)。配 KEY 即为主搜索路由。
-  // 注:3.1-flash-lite 的 grounding 在免费 key 上 quota=0(需计费);2.5-flash-lite 免费可用。
-  GEMINI_API_KEY: z.string().optional(),
-  GEMINI_SEARCH_MODEL: z.string().default('gemini-2.5-flash-lite'),
-  // 本机真实出口地区不支持 grounding(400 User location not supported);设代理只让
-  // Gemini 搜索这一路走代理(其余流量直连,免得 Redis/Qdrant/Firecrawl 等本地连接被绕)。
-  GEMINI_SEARCH_PROXY: z.string().optional(),
   // KVM 等受限网络：设 GLOBAL_FETCH_PROXY 后，所有外网 fetch 经 undici ProxyAgent
   // 走代理（Telegram Bot API / LLM / Gemini / web-fetch），本地地址自动直连。
   // 例：http://127.0.0.1:1081（xray http-in）。留空 = 全直连（本机行为不变）。
@@ -200,13 +205,11 @@ export const infraSection = {
     .default('xxb,啾咪囝,啾咪')
     .transform((s) => s.split(',')),
   CONTEXT_MAX_LENGTH: z.coerce.number().int().positive().default(600),
-  JUDGE_WINDOW_SIZE: z.coerce.number().int().positive().default(10),
 
   // Knowledge base (file-backed, PHP parity)
   KNOWLEDGE_BASE_DIR: z.string().default('./data/knowledge'),
-  JUDGE_KNOWLEDGE_ENABLED: booleanFromEnv.default(false),
-  JUDGE_KNOWLEDGE_PERMANENT: booleanFromEnv.default(true),
-  JUDGE_KNOWLEDGE_GROUP: booleanFromEnv.default(true),
+  // 2026-12-25 退役 JUDGE_KNOWLEDGE_ENABLED / _PERMANENT / _GROUP：只被已删除的
+  // 旧 judge.ts 读取；Meta 路径不再经过旧 judge 知识注入。
 
   // 语音/音频转写:默认关。所有 input_audio 供应商当前在本环境均不可用
   // (qwen-omni 密钥失效、gemini 无许可、gpt-4o-audio 受 Codex 账号限制)。
@@ -262,19 +265,6 @@ export const infraSection = {
   KNOWLEDGE_CRON_SCHEDULE: z.string().default('30 * * * *'),
   KNOWLEDGE_CRON_HASH_PATH: z.string().optional(),
 
-  // Channel source IDs — channel posts from these channels are ingested into ChromaDB as knowledge
-  CHANNEL_SOURCE_IDS: z
-    .string()
-    .default('')
-    .transform((s) => {
-      const t = s.trim();
-      if (!t) return [] as number[];
-      return t
-        .split(',')
-        .map((x) => Number(x.trim()))
-        .filter((n) => !Number.isNaN(n) && n !== 0);
-    }),
-
   // Public channel usernames to scrape (no admin needed, uses t.me/s/ web page)
   CHANNEL_SOURCE_USERNAMES: z
     .string()
@@ -306,5 +296,6 @@ export const infraSection = {
   // AI 通过即启用（身份经 getChatMember 核实），否则 AI 结论只作建议转主人评判。
   ALLOWLIST_BOT_FLOW_ENABLED: booleanFromEnv.default(false),
   // bot 被拉进群 → 立即自动跑一遍 AI 审核（不等申请）。拉群人是群管理才可自动启用。
+  // 独立于 ALLOWLIST_ENABLED：自动审核/备案不启用群访问门控。
   ALLOWLIST_REVIEW_ON_JOIN: booleanFromEnv.default(false),
 };

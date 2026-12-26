@@ -3,6 +3,8 @@
  * surface the parent bubble, not treat a bare @ as idle greeting.
  */
 
+import { inlineUntrustedForPrompt } from '../shared/prompt-inline.js';
+
 export interface ReplyToPayload {
   messageId: number;
   uid?: number;
@@ -71,11 +73,8 @@ export function replyToFromPayload(payload?: Record<string, unknown> | null): Re
 export function formatAttentionReplyToBit(payload?: Record<string, unknown> | null): string {
   const rt = replyToFromPayload(payload);
   if (!rt) return '';
-  const snip = String(rt.textSnippet ?? '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 80);
-  const who = rt.fullName ? ` ${rt.fullName}` : '';
+  const snip = inlineUntrustedForPrompt(rt.textSnippet ?? '', { maxLen: 80 });
+  const who = rt.fullName ? ` ${inlineUntrustedForPrompt(rt.fullName, { maxLen: 64 })}` : '';
   const snipBit = snip ? `「${snip}${snip.length >= 80 ? '…' : ''}」` : '';
   return ` replyTo=#${rt.messageId}${who}${snipBit}`;
 }

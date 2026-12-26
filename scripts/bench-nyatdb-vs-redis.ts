@@ -108,7 +108,7 @@ async function main(): Promise<void> {
   const N = Number(process.env.BENCH_N ?? 200);
   const MSG = Number(process.env.BENCH_MSGS ?? 200_000);
   const RECENT = Number(process.env.BENCH_RECENT ?? 50);
-  const chatId = -1002767093213;
+  const chatId = -1001000000014;
   const redisWindow = Number(process.env.BENCH_REDIS_WINDOW ?? 5000);
   const wantFull = process.env.BENCH_REDIS_FULL === '1';
   const mid = MSG - 123;

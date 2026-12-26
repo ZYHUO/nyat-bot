@@ -47,11 +47,14 @@ for (const line of fs.readFileSync(input.logFile, 'utf8').split('\n')) {
   const chatId = String(d.chatId ?? '');
   const msg = String(d.msg ?? '');
   if (msg === 'host sendText' && d.taskId) {
-    const text = typeof d.text === 'string' ? d.text : String(d.preview ?? '');
+    const text = typeof d.diagFullText === 'string' ? d.diagFullText
+      : (typeof d.text === 'string' ? d.text
+        : (typeof d.diagPreview === 'string' ? d.diagPreview : String(d.preview ?? '')));
     if (text.trim()) rows.push({ t, from: 'bot', text, chatId });
   } else if (msg === 'message in') {
     const text = typeof d.text === 'string' ? d.text
-      : (typeof d.preview === 'string' ? d.preview : '');
+      : (typeof d.diagPreview === 'string' ? d.diagPreview
+        : (typeof d.preview === 'string' ? d.preview : ''));
     if (text.trim()) rows.push({ t, from: 'human', text, chatId });
   }
 }
@@ -71,7 +74,7 @@ for (let i = 0; i < rows.length; i++) {
 }
 
 if (hits.length === 0) {
-  console.log(`窗口 ${DAYS} 天内没有可算的 bot 回复（需要 host sendText 带 text 字段 —— 开 SEND_LOG_FULL_TEXT）`);
+  console.log(`窗口 ${DAYS} 天内没有可算的 bot 回复（需要 host sendText 带 diagFullText 字段 —— 开 SEND_LOG_FULL_TEXT）`);
   process.exit(0);
 }
 

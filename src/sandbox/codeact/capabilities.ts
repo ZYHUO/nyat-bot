@@ -4,7 +4,7 @@ export type CodeActCapabilities = ReadonlyMap<string, CodeActCapability>;
 // Explicit allowlists: host bookkeeping, arbitrary code, file access, prompt
 // mutation and browser eval are deliberately absent from this first boundary.
 export const CODEACT_CAPABILITY_METHODS = [
-  'telegram.sendText', 'telegram.sendFinal', 'telegram.sendSticker', 'telegram.sendVoice', 'telegram.react', 'telegram.sendPoll',
+  'telegram.sendText', 'telegram.sendFinal', 'telegram.sendSticker', 'telegram.sendVoice', 'telegram.react', 'telegram.sendPoll', 'telegram.channelStatus', 'telegram.postChannel',
   'memory.search', 'memory.recallPerson', 'memory.recentContext', 'memory.searchDigests',
   'stickers.pick', 'web.search', 'web.feed', 'meta.request',
   'chats.find', 'chats.recentMessages', 'chats.previewAssignment', 'chats.assignmentStatus', 'members.find', 'goals.add',

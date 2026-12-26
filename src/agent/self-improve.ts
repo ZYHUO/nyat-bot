@@ -20,6 +20,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, readd
 import { resolve, join, basename } from 'node:path';
 import { getDb } from '../db/sqlite.js';
 import { logger } from '../shared/logger.js';
+import { logTextMeta } from '../shared/log-text.js';
 import { env } from '../env.js';
 
 const PROMPTS_DIR = resolve(process.cwd(), 'prompts');
@@ -130,7 +131,7 @@ export function selfEditPrompt(
     writeFileSync(full, content, 'utf-8');
     lastEditAt = Date.now();
     const motiveRowid = recordMotive(relativePath, motive);
-    logger.info({ relativePath, backup: bak, motive: motive.slice(0, 80) }, 'self-edit: prompt modified');
+    logger.info({ relativePath, backup: bak, ...logTextMeta(motive, 80) }, 'self-edit: prompt modified');
     return { ok: true, backup: bak, motiveRowid };
   } catch (err) {
     logger.warn({ err, relativePath }, 'self-edit: write failed');

@@ -25,21 +25,21 @@ import { getSpeechCounts, bedtimeShiftFromCount, bjDateStr } from '../tracking/s
 import {
   peekSleepQueues,
   takeSleepPending,
-  clearSleepPending,
   ADDRESSED_RULES_FOR_PRIORITY,
 } from '../tracking/sleep-queue.js';
-import { appendPending } from '../pipeline/turn/buffer.js';
-import { scheduleTurn } from '../queue/turn-scheduler.js';
-import { isTurnActorChat } from '../pipeline/turn/flags.js';
 import { generatePersonaProactiveText } from '../pipeline/turn/proactive-turn.js';
 import { getBotUid } from '../bot/bot.js';
 import { isGroupAllowed } from '../allowlist/allowlist.js';
 import type { AllowlistConfig } from '../allowlist/types.js';
 import { env } from '../env.js';
 import { logger } from '../shared/logger.js';
+import { logTextMeta } from '../shared/log-text.js';
 import { checkProactiveActivation } from './activation-policy.js';
+import { beijingHour } from '../shared/beijing-time.js';
 
 const LAST_STATE_KEY = 'xxb:sleep:laststate';
+const LAST_TICK_KEY = 'xxb:sleep:lasttick_at';
+const STALE_EDGE_MS = 15 * 60_000;
 const NIGHT_WAKE_KEY = (nightDate: string): string => `xxb:sleep:nightwake:${nightDate}`;
 const DRAIN_KEY = 'xxb:sleep:drain'; // 剩余补回额度(int);存在 = 排水中
 const GREETED_KEY = (chatId: number, kind: string, date: string): string =>
@@ -188,7 +188,7 @@ async function pickActiveChats(windowSec: number, extra: number[] = []): Promise
 /** 给一个群生成问候:persona 管线优先(每群不一样),失败回落固定池 */
 async function greetingText(chatId: number, kind: 'goodnight' | 'morning'): Promise<string> {
   const e = env();
-  if (e.TURN_PROACTIVE_ENABLED && isTurnActorChat(chatId)) {
+  if (e.TURN_PROACTIVE_ENABLED) {
     const intent = kind === 'goodnight'
       ? '[到点睡觉] 你困了,准备去睡了。跟群里道个晚安——可以顺着最近聊的话题随口带一句,也可以就打个哈欠说去睡了。'
       : '[刚睡醒] 你刚起床,睡眼惺忪地冒个泡说早安——可以提一嘴睡得怎么样,或者顺着昨晚群里聊的话题接半句。';
@@ -213,7 +213,7 @@ async function announce(chatIds: number[], kind: 'goodnight' | 'morning'): Promi
         await addAssistant(chatId, { textContent: text, messageId });
         await markBotSpoke(chatId).catch(() => {});
       }
-      logger.info({ chatId, kind, text }, 'Sleep cycle: greeting sent');
+      logger.info({ chatId, kind, ...logTextMeta(text, 60) }, 'Sleep cycle: greeting sent');
     } catch (err) {
       logger.warn({ err, chatId, kind }, 'Sleep cycle: greeting failed');
     }
@@ -264,45 +264,21 @@ async function drainOneChat(): Promise<boolean> {
     return queues.length > 1;
   }
 
-  // turn-actor wait-resume 通道
-  if (!isTurnActorChat(chatId)) {
-    await clearSleepPending(chatId);
-    logger.info({ chatId }, 'Sleep cycle: chat not on turn actor, queue dropped');
-    return queues.length > 1;
-  }
-  const items = await takeSleepPending(chatId); // 取全部欠账(旧→新)并清空该 chat
-  if (items.length === 0) return queues.length > 1;
-  try {
-    const addressed = items.filter((i) => ADDRESSED_RULES_FOR_PRIORITY.has(i.rule ?? ''));
-    const anchor = (addressed.length > 0 ? addressed : items).at(-1)!;
-    for (const it of items) {
-      await appendPending({
-        ...it.entry,
-        waitReplay: true,
-        sleepCatchup: true,
-        direct: ADDRESSED_RULES_FOR_PRIORITY.has(it.rule ?? ''),
-      });
-    }
-    await scheduleTurn(chatId, {
-      trigger: 'wait_timeout',
-      delayMsOverride: 0,
-      anchorMessageId: anchor.entry.messageId,
-    });
-    logger.info(
-      { chatId, replayed: items.length, anchorMessageId: anchor.entry.messageId, anchorRule: anchor.rule },
-      'Sleep cycle: catch-up replayed',
-    );
-  } catch (err) {
-    logger.warn({ err, chatId }, 'Sleep cycle: catch-up replay failed');
-  }
   return queues.length > 1;
 }
 
-export async function runSleepCycle(): Promise<void> {
+function isBedtimeEdgeHour(bjHour: number): boolean {
+  return bjHour >= 20 || bjHour < 5;
+}
+
+function isMorningEdgeHour(bjHour: number): boolean {
+  return bjHour >= 5 && bjHour < 14;
+}
+
+export async function runSleepCycle(now: Date = new Date()): Promise<void> {
   const e = env();
   if (!e.SLEEP_SCHEDULE_ENABLED) return;
   const redis = getRedis();
-  const now = new Date();
 
   // 1. 动态就寝 shift(今天+昨天;凌晨段判定用昨天的键)
   try {
@@ -320,15 +296,26 @@ export async function runSleepCycle(): Promise<void> {
   const phase = await getSleepPhase(now, false);
   const cur = phase === 'night' ? 'asleep' : 'awake';
   const prev = await redis.get(LAST_STATE_KEY);
+  const prevTickRaw = await redis.get(LAST_TICK_KEY);
+  const prevTickMs = prevTickRaw !== null ? Number(prevTickRaw) : NaN;
+  const gapMs = Number.isFinite(prevTickMs) ? now.getTime() - prevTickMs : null;
+  const isStaleEdge = gapMs !== null && gapMs > STALE_EDGE_MS;
+  await redis.set(LAST_TICK_KEY, String(now.getTime()));
   if (prev !== cur) {
     // 晚安时机守卫:对话进行中 → 推迟入睡转换(hold 相位,有界 ≤3 次/晚)。
-    if (cur === 'asleep' && prev !== null && e.SLEEP_BEDTIME_GUARD_ENABLED && (await shouldPostponeBedtime(now))) {
+    if (cur === 'asleep' && prev !== null && !isStaleEdge && isBedtimeEdgeHour(beijingHour(now)) && e.SLEEP_BEDTIME_GUARD_ENABLED && (await shouldPostponeBedtime(now))) {
       return;
     }
     await redis.set(LAST_STATE_KEY, cur);
+    const bjHour = beijingHour(now);
     if (prev === null) {
       logger.info({ cur }, 'Sleep cycle: state initialized silently');
+    } else if (isStaleEdge) {
+      logger.warn({ prev, cur, gapMs, bjHour }, 'Sleep cycle: stale state gap; syncing silently without greeting or diary');
     } else if (cur === 'asleep') {
+      if (!isBedtimeEdgeHour(bjHour)) {
+        logger.warn({ prev, cur, bjHour }, 'Sleep cycle: suppressed out-of-window bedtime edge');
+      } else {
       if (e.SLEEP_ANNOUNCE_ENABLED) {
         await announce(await pickActiveChats(GOODNIGHT_ACTIVITY_SEC), 'goodnight');
       }
@@ -348,6 +335,9 @@ export async function runSleepCycle(): Promise<void> {
           logger.warn({ err }, 'Dream journal bedtime write failed');
         }
       }
+      }
+    } else if (!isMorningEdgeHour(bjHour)) {
+      logger.warn({ prev, cur, bjHour }, 'Sleep cycle: suppressed out-of-window morning edge');
     } else {
       // 起床:先问候(欠回复的群优先),下一分钟起逐 chat 补回
       const oweChats = (await peekSleepQueues()).map((q) => q.chatId);

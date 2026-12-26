@@ -46,7 +46,7 @@ Sections: [Writing Chinese into files](#writing-chinese-into-files-and-commit-me
 
 ## What this is
 
-NyatBot (`nyat-bot`) — a Telegram AI 群聊喵娘 bot: a humanlike reply engine running a per-chat cognition loop (Turn Actor / Heart), optional Meta+Subagent+CodeAct orchestration (`META_SUBAGENT_ENABLED`), long-term vector memory, person modeling, and a large feature surface (checkin, gacha, DM relay, stickers, learning, crons, dream-journal). TypeScript, Node ≥22, **ESM** (`"type": "module"`).
+NyatBot (`nyat-bot`) — a Telegram AI 群聊喵娘 bot: a humanlike reply engine running on Meta+Subagent+CodeAct as the sole chat runtime, with long-term vector memory, person modeling, and a large feature surface (checkin, gacha, DM relay, stickers, learning, crons, dream-journal). The Legacy judge→gate→retriever→reply pipeline, Turn Actor and Heart decision loop are retired. TypeScript, Node ≥22, **ESM** (`"type": "module"`).
 
 ## Tech stack
 
@@ -75,7 +75,7 @@ Production is a systemd service: `sudo systemctl restart xxb-ts` (runs `node dis
 
 - Vitest suite is **fully green**. A failing test is a real regression — fix it, don't skip it.
 - `tsc --noEmit` and `eslint` are **clean — zero warnings**. Anything they print is new. (This file used to claim one known `prompt-builder.ts:169` warning and CLAUDE.md claimed two; both were stale.)
-- ⚠️ **Use the service's Node when running tests**: the systemd unit runs `/opt/node22/bin/node` (v22.22.2) — check with `systemctl show xxb-ts -p ExecStart`. `better-sqlite3`'s prebuilt binary only loads under the v22 ABI, so any other Node breaks the suite with `Module did not self-register` (wrong Node → **113 files / 808 tests** fail spuriously). Prefix with `export PATH=/opt/node22/bin:$PATH`.
+- ⚠️ **Use the service's Node when running tests**: the systemd unit runs `/opt/nyatbot-runtime/bin/node` (v22.22.2) — check with `systemctl show nyatbot -p ExecStart`. `better-sqlite3`'s prebuilt binary only loads under the v22 ABI, so any other Node breaks the suite with `Module did not self-register` (wrong Node → **113 files / 808 tests** fail spuriously). Prefix with `export PATH=/opt/nyatbot-runtime/bin:$PATH`.
   - **Do not use `/root/.hermes/node/bin/node`**: that path was correct historically but is now **v26.8.2**, and it is the reason this warning kept getting re-learned. Always verify against the systemd unit rather than trusting a path written in docs.
 
 ## Non-obvious conventions (these bite)
@@ -93,7 +93,7 @@ Production is a systemd service: `sudo systemctl restart xxb-ts` (runs `node dis
 - **Migrations**: add a new `migrations/NNNN_name.sql` (4-digit, next after the highest — currently `0114`). Applied automatically on boot in **lexicographic filename order** (`src/db/sqlite.ts:runMigrations`), tracked in `_migrations`. Pure SQL, idempotent (`IF NOT EXISTS`/`ADD COLUMN`). **Never edit an already-applied migration.**
 - **`src/memory/chroma.ts` is Qdrant, not ChromaDB** (renamed after migration; collection `xxb_group_history`). `src/memory/importance.ts` is the SQLite sidecar.
 - **AI routing**: `callWithFallback({ usage, messages, … })` in `src/ai/fallback.ts` resolves `usage` → a provider chain. The main reply model is **Claude via native `/v1/messages`** (`apiFormat: 'claude'`, `x-api-key`), **not** OpenAI format — see `src/ai/provider.ts`. Redis key `xxb:admin:model_routing:override` overrides `.env` at runtime.
-- **Two pipeline wrappers, both flag-gated**: **Turn Actor** (`src/pipeline/turn/`, `TURN_ACTOR_ENABLED`) = MaiBot-style per-chat cognition (burst merge, interrupt→replan, wait-resume); **Heart** (`src/pipeline/heart/`, `HEART_ENABLED`) = one persona-aware call replacing judge+gate for L0-miss group messages. In production the **Heart branch is the main path** — timing/gate changes must be wired into the heart branch in `pipeline.ts`, not just the standalone gate.
+- **Meta is the only production chat runtime.** Passive group messages pass through the physical pacing guard in `src/meta/passive-gate.ts`, then `src/meta/timing-adapter.ts`, Attention, and Meta Session/CodeAct. Do not add behavior only to the retired `src/pipeline/pipeline.ts`, Turn Actor, or Heart paths.
 - **`turnContext` is in-process only** (on `ChatJob`, never serialized to Redis/BullMQ).
 - **Privacy `visibility` layer** (`src/memory/visibility.ts`): every memory carries `visibility` (`private`/`contextual`/`public`) + `sourceChatId`; DM defaults private; cross-context reads are scrubbed so DM/sensitive content never leaks across chats.
 - **Cron**: `src/cron/scheduler.ts` wraps each job in `safeRun` (timeout + in-flight dedup + logging) — **don't add your own try/catch** around cron tasks. Flag-gated jobs follow `if (env().X_ENABLED) tasks.push(schedule(...))`.
@@ -177,25 +177,13 @@ Three rules when adding a row:
   invisible at `LOG_LEVEL=info`, which puts the hole straight back), and the row reports
   all three counts.
 
-## Measuring how much of the old architecture is left
+## Retired architecture
 
-`npx tsx scripts/arch-split.mts [days]` prints the Meta-vs-legacy split from the log:
-inbound messages, legacy `Pipeline complete` exits broken down by reason, and Meta events
-by class. The number that matters is the **legacy reply engine** line — how many messages
-traversed `judge→gate→reply` and produced an exit. It was 16/9,380 (0.17%) on 2026-09-21 — 205 of the 221 legacy exits are bot denoise, which is what legacy is still legitimately for.
-
-Two things to know when reading it:
-- Meta and legacy are **not strictly complementary** — commands hand off Meta→legacy and
-  leave traces on both sides, so the Meta figure means "passed through the Meta layer".
-- Legacy's remaining work is command dispatch, bot denoise, and delegation receipts. Do
-  not "finish the replacement" by routing bot messages to the Meta path without first
-  unifying the two denoise criteria — legacy's L0 IGNOREs non-conversational bots at zero
-  cost while the Meta classifier only denoises ad/verify/echo, so the rest would start
-  burning heart calls. That is the "verify bot got 6 replies" bug.
+`scripts/arch-split.mts` is historical: the Legacy reply engine, Turn Actor and Heart are no longer reachable from production ingress. Commands and bot denoise now run inside Meta (`src/meta/commands.ts`, `src/bot/handlers/meta-bot-gate.ts`). Passive messages use `src/meta/passive-gate.ts` for physical pacing and Meta Session/CodeAct for content decisions. New work must target those Meta paths.
 
 ## Before you commit
 
-- Run `export PATH=/opt/node22/bin:$PATH && npm run typecheck && npm run lint && npm run test` — all must be **completely** clean; there are no known-noise exceptions.
+- Run `export PATH=/opt/nyatbot-runtime/bin:$PATH && npm run typecheck && npm run lint && npm run test` — all must be **completely** clean; there are no known-noise exceptions.
 - New feature → new `env` flag (default OFF) + graylist; new schema → new `migrations/00NN_*.sql` (idempotent, never edit old ones); new cron task → wrap in `safeRun`, flag-gate it.
 - Match surrounding code: comment density, naming, ESM `import type` discipline, no `process.env` reads outside `env.ts`.
 
@@ -319,7 +307,7 @@ it does not exist.** Four times this session the same shape cost a round:
 round 179  grep "tamper-audit picks src"  → nothing → "its target is backwards"
           (it was right; the *entry point* was wrong)
 round 200  grep "keepAddressed in src/"   → nothing → "the gate is dead"
-          (it lives in heart/decision.ts under a different name)
+          (it lives in meta/passive-gate.ts under a different name)
 round 214  grep "CodeAct LLM failed" in session-report → nothing → "not tracked"
           (it tracks 'CodeAct job failed' — the downstream event)
 ```

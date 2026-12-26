@@ -2,7 +2,8 @@
 """Quiesced local snapshots and encrypted Google Drive upload. Python >= 3.12.
 
 This controller never restores into production or prints subprocess output or
-credentials. Retention touches only sealed, verified generations in the crypt prefix.
+credentials. Remote retention touches only sealed, verified generations in the
+crypt prefix; local retention touches only controller-owned staging generations.
 """
 import argparse
 import contextlib
@@ -26,11 +27,16 @@ import urllib.request
 import uuid
 
 RUN_RE = re.compile(r"^nyatbot-\d{8}T\d{6}Z-[a-f0-9]{12}$")
+QUARANTINE_RE = re.compile(r"^nyatbot-\d{8}T\d{6}Z-[a-f0-9]{12}-quarantine-[a-f0-9]{12}$")
+RETENTION_REPORT_RE = re.compile(r"^retention-(nyatbot-\d{8}T\d{6}Z-[a-f0-9]{12})\.json$")
 NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,100}$")
 MEMBER_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,239}$")
 UNIT_RE = re.compile(r'[a-zA-Z0-9_.@-]+\.service')
 PRODUCER = 'nyatbot-backup-controller'
 RETENTION = {'daily': 14, 'weekly': 8, 'monthly': 12}
+LOCAL_RETENTION = {'max_success_generations': 3, 'max_failed_generations': 1,
+                   'failed_retention_seconds': 86_400, 'max_quarantine_generations': 10,
+                   'quarantine_retention_seconds': 604_800}
 
 
 class BackupInterrupted(Exception):
@@ -227,7 +233,10 @@ def load_config(filename):
         raise RuntimeError('redis_snapshot_requires_dedicated_instance')
     validate_identity_metadata(config)
     retention_policy(config)
+    local_retention_policy(config)
     quarantine_root(config)
+    if config.get('pre_capture_failure_policy', 'required') not in ('required', 'allow'):
+        raise RuntimeError('pre_capture_failure_policy_invalid')
     if config.get('pre_capture_script') is not None: trusted_hook(config['pre_capture_script'])
     return config
 
@@ -271,7 +280,7 @@ def verify_live_release(config):
     if actual != recorded: raise RuntimeError('live_release_dist_mismatch')
 
 
-def run_pre_capture(config):
+def _run_pre_capture_required(config):
     filename = config.get('pre_capture_script')
     if filename is None: return None
     path = trusted_hook(filename)  # Revalidate inside the deployment lock.
@@ -311,6 +320,17 @@ def run_pre_capture(config):
     # Only fixed metadata enters the central manifest, never arbitrary output.
     return {key: value[key] for key in ('kind', 'account', 'generation', 'sha256',
         'consistency', 'sameInstantAsCentral', 'snapshotStartedAt', 'snapshotCompletedAt')}
+
+
+
+def run_pre_capture(config):
+    try:
+        return _run_pre_capture_required(config)
+    except Exception:
+        if config.get('pre_capture_failure_policy', 'required') == 'allow':
+            return {'kind': 'pre-capture-skipped', 'status': 'unavailable',
+                'reason': 'external_snapshot_unavailable'}
+        raise
 
 
 @contextlib.contextmanager
@@ -635,7 +655,7 @@ def upload_generation(directory, config):
     validate_encrypted_drive(config)
     manifest = verify_generation(directory)
     target = config['remote'].rstrip('/') + '/' + manifest['runId']
-    excludes = ['--exclude', 'COMPLETE.json', '--exclude', 'COMPLETE.pending.json']
+    excludes = ['--exclude', 'CAPTURE_ACTIVE.json', '--exclude', 'COMPLETE.json', '--exclude', 'COMPLETE.pending.json']
     rclone_command(config, ['copy', str(directory), target, *excludes], timeout=7200)
     rclone_command(config, ['cryptcheck', str(directory), target, *excludes], timeout=7200)
     if rclone_command(config, ['cat', target + '/manifest.json']) != (directory / 'manifest.json').read_bytes():
@@ -663,6 +683,19 @@ def retention_policy(config):
             or any(type(policy.get(key)) is not int or policy[key] != value for key, value in RETENTION.items())
             or set(policy) != {'enabled', *RETENTION}):
         raise RuntimeError('retention_policy_requires_14_days_8_weeks_12_months')
+    return policy
+
+
+def local_retention_policy(config):
+    policy = config.get('local_retention', {'enabled': True, **LOCAL_RETENTION})
+    limits = {'max_success_generations': (1, 1000), 'max_failed_generations': (0, 1000),
+              'failed_retention_seconds': (1, 31_536_000), 'max_quarantine_generations': (1, 10000),
+              'quarantine_retention_seconds': (1, 31_536_000)}
+    if (not isinstance(policy, dict) or type(policy.get('enabled')) is not bool
+            or set(policy) != {'enabled', *LOCAL_RETENTION}
+            or any(type(policy.get(key)) is not int or not low <= policy[key] <= high
+                   for key, (low, high) in limits.items())):
+        raise RuntimeError('local_retention_policy_invalid')
     return policy
 
 
@@ -806,6 +839,153 @@ def read_success_receipt(path, now):
     except (ValueError, OSError, RuntimeError): return None
 
 
+def local_marker(directory, name):
+    path = Path(directory) / name
+    private_file(canonical(path)); require_root_owner(path)
+    value = json.loads(path.read_text(encoding='utf-8'))
+    if not isinstance(value, dict): raise RuntimeError('invalid_local_generation_marker')
+    return value
+
+
+def local_generation_state(directory, now):
+    directory = canonical(directory)
+    try:
+        manifest = verify_generation(directory)
+    except (OSError, ValueError, RuntimeError, sqlite3.Error):
+        return {'state': 'incomplete', 'path': directory, 'observed': directory.stat().st_mtime}
+    run_id = directory.name
+    manifest_sha = digest(directory / 'manifest.json')
+    for name, version in (('COMPLETE.json', 2), ('LOCAL_COMPLETE.json', 1)):
+        try:
+            marker = local_marker(directory, name)
+            if marker.get('version') != version or marker.get('runId') != run_id or marker.get('manifestSha256') != manifest_sha:
+                continue
+            if version == 2:
+                observed = parsed_utc(marker.get('uploadVerifiedAt'))
+                if marker.get('restored') is not False: continue
+            else:
+                observed = parsed_utc(marker.get('completedUtc'))
+                if marker.get('remoteUpload') is not False: continue
+            if observed > now: continue
+            return {'state': 'success', 'path': directory, 'observed': observed.timestamp()}
+        except (OSError, ValueError, RuntimeError):
+            continue
+    try:
+        failed = local_marker(directory, 'FAILED.json')
+        observed = parsed_utc(failed.get('failedUtc')).timestamp()
+    except (OSError, ValueError, RuntimeError):
+        observed = parsed_utc(manifest['createdUtc']).timestamp()
+    return {'state': 'failed', 'path': directory, 'observed': observed}
+
+
+def active_local_capture(directory):
+    try:
+        marker = local_marker(directory, 'CAPTURE_ACTIVE.json')
+        pid = marker.get('pid')
+        if marker.get('version') != 1 or marker.get('runId') != directory.name or type(pid) is not int or pid <= 0:
+            return False
+        if pid == os.getpid(): return True
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def remove_local_directory(path):
+    path = Path(path)
+    if path.is_symlink() or not path.is_dir(): raise RuntimeError('local_generation_disappeared')
+    shutil.rmtree(path)
+    fsync_directory(path.parent)
+
+
+def quarantine_incomplete(directory, config, now):
+    directory = canonical(directory)
+    root = quarantine_root(config)
+    target = root / (directory.name + '-quarantine-' + uuid.uuid4().hex[:12])
+    write_json(directory / 'QUARANTINE.json', {'version': 1, 'runId': directory.name,
+               'quarantinedUtc': now.isoformat(), 'reason': 'incomplete_local_generation'})
+    shutil.move(str(directory), str(target))
+    fsync_directory(directory.parent); fsync_directory(root)
+    return target
+
+
+def prune_local_quarantine(config, now):
+    if 'quarantine_root' not in config: return 0
+    policy = local_retention_policy(config)
+    root = quarantine_root(config)
+    now_ts = now.timestamp()
+    candidates = []
+    for path in root.iterdir():
+        if path.is_symlink() or not path.is_dir() or not QUARANTINE_RE.fullmatch(path.name): continue
+        try:
+            marker = local_marker(path, 'QUARANTINE.json')
+            if marker.get('version') != 1 or marker.get('runId') != path.name.split('-quarantine-', 1)[0]: continue
+            observed = parsed_utc(marker.get('quarantinedUtc')).timestamp()
+            if observed > now_ts: continue
+            candidates.append((observed, path))
+        except (OSError, ValueError, RuntimeError):
+            continue
+    deleted = 0
+    for index, (observed, path) in enumerate(sorted(candidates)):
+        if index < policy['max_quarantine_generations'] and now_ts - observed <= policy['quarantine_retention_seconds']:
+            continue
+        remove_local_directory(path); deleted += 1
+    return deleted
+
+
+def cleanup_local_staging(config, protect_run_id=None, now=None):
+    policy = local_retention_policy(config)
+    if not policy['enabled']:
+        return {'enabled': False, 'successDeleted': 0, 'failedDeleted': 0, 'reportsDeleted': 0,
+                'quarantined': [], 'quarantineDeleted': 0}
+    now = now if now is not None else dt.datetime.now(dt.timezone.utc)
+    if now.tzinfo is None or now.utcoffset() is None: raise RuntimeError('backup_timestamp_requires_timezone')
+    staging = canonical(config['staging_root'])
+    with exclusive_lock(staging / '.local-retention.lock'):
+        successes, failures, quarantined = [], [], []
+        protected = set()
+        for path in staging.iterdir():
+            if path.is_symlink() or not path.is_dir() or not RUN_RE.fullmatch(path.name): continue
+            if active_local_capture(path): protected.add(path.name); continue
+            item = local_generation_state(path, now)
+            if item['state'] == 'success': successes.append(item)
+            elif item['state'] == 'failed': failures.append(item)
+            else:
+                if path.name == protect_run_id: protected.add(path.name)
+                else: quarantined.append(quarantine_incomplete(path, config, now).name)
+        if protect_run_id: protected.add(protect_run_id)
+        successes.sort(key=lambda item: (item['observed'], item['path'].name), reverse=True)
+        failures.sort(key=lambda item: (item['observed'], item['path'].name), reverse=True)
+        keep_success = {item['path'].name for item in successes[:policy['max_success_generations']]} | protected
+        success_deleted = 0
+        for item in successes:
+            if item['path'].name not in keep_success:
+                remove_local_directory(item['path']); success_deleted += 1
+        failed_deleted = 0
+        for index, item in enumerate(failures):
+            expired = now.timestamp() - item['observed'] > policy['failed_retention_seconds']
+            if item['path'].name != protect_run_id and (expired or index >= policy['max_failed_generations']):
+                remove_local_directory(item['path']); failed_deleted += 1
+        quarantine_deleted = prune_local_quarantine(config, now)
+        reports = []
+        for path in staging.iterdir():
+            match = RETENTION_REPORT_RE.fullmatch(path.name)
+            if path.is_symlink() or not path.is_file() or not match: continue
+            private_file(canonical(path)); require_root_owner(path)
+            reports.append((match.group(1), path))
+        reports_deleted = 0
+        for _run_id, path in sorted(reports, reverse=True)[policy['max_success_generations']:]:
+            path.unlink(); reports_deleted += 1
+        if reports_deleted: fsync_directory(staging)
+        return {'enabled': True, 'successDeleted': success_deleted, 'failedDeleted': failed_deleted,
+                'reportsDeleted': reports_deleted, 'quarantined': quarantined,
+                'quarantineDeleted': quarantine_deleted}
+
+
 def capture_if_due(config, now=None):
     observed = now if now is not None else dt.datetime.now(dt.timezone.utc)
     day = backup_logical_day(observed)
@@ -830,6 +1010,7 @@ def capture_if_due(config, now=None):
                     write_json(receipt_path, receipt)
                     break
         if receipt:
+            cleanup_local_staging(config, protect_run_id=receipt['runId'], now=now)
             return {'skipped': True, 'logicalDay': day, 'runId': receipt['runId']}
         generation = capture(config)
         completed = now if now is not None else dt.datetime.now(dt.timezone.utc)
@@ -843,49 +1024,72 @@ def capture_if_due(config, now=None):
 def capture(config, local_only=False):
     validate_identity_metadata(config)
     retention_policy(config)
+    local_retention_policy(config)
     staging = canonical(config['staging_root'])
     if shutil.disk_usage(staging).free < config.get('min_free_bytes', 20 * 1024 ** 3):
         raise RuntimeError('backup_staging_space_low')
     if not local_only: validate_encrypted_drive(config['drive'])
+    cleanup_local_staging(config)
     run_id = 'nyatbot-' + dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-' + uuid.uuid4().hex[:12]
     destination = staging / run_id
-    destination.mkdir(mode=0o700)
-    with exclusive_lock(config['lock_file']):
-        recover_writers(config)
-        verify_live_release(config)
-        external_snapshot = run_pre_capture(config)
-        with stopped_writers(config, run_id) as evidence:
-            migrations = snapshot_sqlite(config['sqlite_path'], destination / 'sqlite.db')
-            redis = config['redis']
-            command([redis['binary'], '-h', redis.get('host', '127.0.0.1'), '-p', str(redis['port']), '--rdb', str(destination / 'redis.rdb')])
-            snapshot_qdrant(config['qdrant'], destination)
-            for item in config['archives']:
-                archive_tree(item['path'], destination / (item['name'] + '.tar'), item.get('exclude', []), compress=False)
-            manifest = {'version': 1, 'runId': run_id, 'createdUtc': utc_now(),
-                        'producer': PRODUCER,
-                        'consistency': 'application_quiesced', 'writers': evidence,
-                        'migrations': migrations, 'release': config['release'],
-                        'embedding': config['embedding'], 'files': []}
-            if external_snapshot:
-                manifest['consistencyScope'] = 'central_bot_writers_only'
-                manifest['externalSnapshots'] = [external_snapshot]
-    # No live source is read after writers restart. Compression and metadata
-    # scans use only this invocation's quiesced copies, outside the deployment lock.
-    for archive in sorted(destination.glob('*.tar')): compress_archive(archive)
-    manifest['watermarks'] = sqlite_watermarks(destination / 'sqlite.db', config['embedding'])
-    for item in sorted(destination.iterdir()):
-        if item.is_file():
-            # Windows flush requires a writable handle; these are our own
-            # private snapshot copies, never the live source files.
-            with item.open('rb+') as snapshot: os.fsync(snapshot.fileno())
-            manifest['files'].append({'file': item.name, 'bytes': item.stat().st_size, 'sha256': digest(item)})
-    write_json(destination / 'manifest.json', manifest)
-    verify_generation(destination)
-    if not local_only:
-        upload_generation(destination, config['drive'])
-        retention = apply_retention(config, destination)
-        write_json(staging / ('retention-' + run_id + '.json'), retention)
-    return destination
+    active = destination / 'CAPTURE_ACTIVE.json'
+    with exclusive_lock(staging / '.local-retention.lock'):
+        destination.mkdir(mode=0o700)
+        write_json(active, {'version': 1, 'runId': run_id, 'pid': os.getpid(), 'startedUtc': utc_now()})
+    try:
+        with exclusive_lock(config['lock_file']):
+            recover_writers(config)
+            verify_live_release(config)
+            external_snapshot = run_pre_capture(config)
+            with stopped_writers(config, run_id) as evidence:
+                migrations = snapshot_sqlite(config['sqlite_path'], destination / 'sqlite.db')
+                redis = config['redis']
+                command([redis['binary'], '-h', redis.get('host', '127.0.0.1'), '-p', str(redis['port']), '--rdb', str(destination / 'redis.rdb')])
+                snapshot_qdrant(config['qdrant'], destination)
+                for item in config['archives']:
+                    archive_tree(item['path'], destination / (item['name'] + '.tar'), item.get('exclude', []), compress=False)
+                manifest = {'version': 1, 'runId': run_id, 'createdUtc': utc_now(),
+                            'producer': PRODUCER,
+                            'consistency': 'application_quiesced', 'writers': evidence,
+                            'migrations': migrations, 'release': config['release'],
+                            'embedding': config['embedding'], 'files': []}
+                if external_snapshot:
+                    manifest['consistencyScope'] = 'central_bot_writers_only'
+                    manifest['externalSnapshots'] = [external_snapshot]
+        # No live source is read after writers restart. Compression and metadata
+        # scans use only this invocation's quiesced copies, outside the deployment lock.
+        for archive in sorted(destination.glob('*.tar')): compress_archive(archive)
+        manifest['watermarks'] = sqlite_watermarks(destination / 'sqlite.db', config['embedding'])
+        control_files = {'CAPTURE_ACTIVE.json', 'FAILED.json', 'LOCAL_COMPLETE.json',
+                         'COMPLETE.json', 'COMPLETE.pending.json', 'QUARANTINE.json'}
+        for item in sorted(destination.iterdir()):
+            if item.is_file() and item.name not in control_files:
+                # Windows flush requires a writable handle; these are our own
+                # private snapshot copies, never the live source files.
+                with item.open('rb+') as snapshot: os.fsync(snapshot.fileno())
+                manifest['files'].append({'file': item.name, 'bytes': item.stat().st_size, 'sha256': digest(item)})
+        write_json(destination / 'manifest.json', manifest)
+        verify_generation(destination)
+        if not local_only:
+            upload_generation(destination, config['drive'])
+            retention = apply_retention(config, destination)
+            write_json(staging / ('retention-' + run_id + '.json'), retention)
+        else:
+            write_json(destination / 'LOCAL_COMPLETE.json', {'version': 1, 'runId': run_id,
+                       'completedUtc': utc_now(), 'manifestSha256': digest(destination / 'manifest.json'),
+                       'remoteUpload': False})
+        active.unlink(missing_ok=True); fsync_directory(destination)
+        cleanup_local_staging(config, protect_run_id=run_id)
+        return destination
+    except BaseException as error:
+        try:
+            write_json(destination / 'FAILED.json', {'version': 1, 'runId': run_id,
+                       'failedUtc': utc_now(), 'errorType': type(error).__name__})
+        except Exception:
+            pass
+        finally:
+            active.unlink(missing_ok=True)
+        raise
 
 
 def restore_to_quarantine(source, destination, config):
@@ -941,7 +1145,9 @@ def main():
             if os.name != 'posix' or os.geteuid() != 0: raise RuntimeError('writer_control_requires_root')
             if args.action == 'capture': capture(config, args.local_only)
             else: result = capture_if_due(config)
-        elif args.action == 'upload': upload_generation(Path(args.generation), config['drive'])
+        elif args.action == 'upload':
+            receipt = upload_generation(Path(args.generation), config['drive'])
+            cleanup_local_staging(config, protect_run_id=receipt['runId'])
         elif args.action == 'restore-quarantine': restore_to_quarantine(args.generation, args.destination, config)
     print(json.dumps({'action': args.action, 'status': 'skipped' if result.get('skipped') else 'succeeded', **result}))
 

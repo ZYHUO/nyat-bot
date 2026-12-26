@@ -376,7 +376,7 @@ export async function getRecent(chatId: number, count: number, threadId?: number
 
   // 取满 CONTEXT_MAX_LENGTH 只为给 mergeRecentWithRedis 补 NyatDB 空洞。NyatDB 读关闭时
   // 下面走的是 `fromRedis.slice(-count)`,多取的部分会被立刻丢掉 —— 而 getRecent 在一条
-  // 产生回复的消息上被调用 8-10 次(judge 窗口/retriever/stale-reply×2/quote policy/
+  // 产生回复的消息上被调用多次(judge 窗口/stale-reply×2/quote policy/
   // 判重/chat-style/chat-pressure),每次 LRANGE 600 条 + 600 次 JSON.parse ≈ 180KB,
   // 合计 ~1.4MB Redis 出向 + 40-80ms 同步阻塞。
   const needForMerge = nyatWriteEnabled() && env().NYATDB_READ;

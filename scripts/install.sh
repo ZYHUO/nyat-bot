@@ -308,7 +308,7 @@ if [ -z "$CUR_MASTER" ] || [ "$CUR_MASTER" = "0" ] || [ "$RECONFIG" = 1 ]; then
       set_env MASTER_UID "$MUID"; ok "主人 UID: $MUID"; break
     fi
     warn "请输入纯数字 ID"
-    [ "$_try" = 3 ] && die_fix "主人 UID 无效" "必须是纯数字（如 6251541967）"
+    [ "$_try" = 3 ] && die_fix "主人 UID 无效" "必须是纯数字（如 1000000001）"
   done
 else
   ok "主人 UID: $CUR_MASTER"
@@ -458,16 +458,6 @@ if [ "$RECONFIG" = 1 ] || [ -z "$(get_env DREAM_JOURNAL_ENABLED)" ]; then
     fi
   fi
 
-  # 频道消息源
-  CH_SRC="$(ask '频道消息源 ID（逗号分隔负数 ID，bot 需是频道管理员，留空跳过）' "$(get_env CHANNEL_SOURCE_IDS)")"
-  [ -n "$CH_SRC" ] && set_env CHANNEL_SOURCE_IDS "$CH_SRC"
-
-  # 主动发言
-  if confirm "允许 bot 主动开口？（群冷场时偶尔冒泡）" "n"; then
-    set_env JUDGE_PROACTIVE_ENABLED true
-  else
-    set_env JUDGE_PROACTIVE_ENABLED false
-  fi
 fi
 
 # ── 6. 依赖 ──────────────────────────────────────────────────────────────────

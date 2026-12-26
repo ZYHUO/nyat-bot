@@ -34,13 +34,15 @@ const CHECKS: Array<[string, string]> = [
   ['插件包哈希校验', 'plugin_package_hash_mismatch'],
   ['MCP JSON-RPC 客户端', 'mcp_rpc_error_'],
   ['已安装插件工具加载', 'loadInstalledPluginTools'],
-  ['公共插件市场 API', 'createPluginMarketplaceApi'],
-  ['公共插件市场审核存储', 'plugin_market_submissions'],
-  ['公共插件市场主人令牌', 'PLUGIN_MARKETPLACE_ADMIN_TOKEN'],
-  ['公共插件市场 AI 审核门禁', 'plugin_ai_review_required'],
+  ['私有 Mod 市场 API', 'createPluginMarketplaceApi'],
+  ['私有 Mod 市场审核存储', 'plugin_market_submissions'],
+  ['私有 Mod 市场主人令牌', 'PLUGIN_MARKETPLACE_ADMIN_TOKEN'],
+  ['私有 Mod 市场 AI 审核门禁', 'plugin_ai_review_required'],
+  ['统一 Mod 包加载', 'loadModPackage'],
+  ['Mod 管理器', 'getModManager'],
+  ['私有市场管理员导入', '/admin/import'],
   ['QQ 主人指派入口', 'tryHandleOneBotAssignmentCommand'],
   ['QQ 指派发送围栏', 'assertOneBotAssignmentReservation'],
-  ['Telegram 群消息前置合并', 'telegram_heart_batch_candidates_total'],
   ['WAIT 到期按代次领取', 'wait_resume_failed_after_claim_total'],
   ['实际请求缓存前缀断点', 'buildClaudeSystem'],
   ['缓存输入与读取规范化', 'normalizeAnthropicUsage'],
@@ -52,6 +54,9 @@ const CHECKS: Array<[string, string]> = [
   ['主人配置命令入口', 'tryHandleJournalConfigCommand'],
   ['受限版本更新请求', 'tryHandleUpdateCommand'],
   ['版本进程真实就绪', 'StartupReadiness'],
+  ['启动看门狗接线', 'startBootWatchdog'],
+  ['记忆依赖就绪检查', 'embedder_probe_invalid'],
+  ['dist 清单哈希校验', 'dist_inventory_mismatch'],
   ['停机即撤销就绪', 'registerReadinessLifecycle'],
   ['本地任务排空不伪造确认', 'codeact_local_pending_without_queue_receipt'],
   ['旧终端清空宿主环境', '--clearenv'],
@@ -65,6 +70,7 @@ const CHECKS: Array<[string, string]> = [
   ['主动动作固定启用时间', 'PROACTIVE_ACTIVATED_AT_SEC'],
   ['后台模型并发预算', 'AI_WORKLOAD_BUDGET_ENABLED'],
   ['后台模型预算上限', 'AI_MAX_BACKGROUND_INFLIGHT_PER_MODEL'],
+  ['并发账户标签密钥哈希', "createHash('sha256')"],
   // L0 海床
   ['L0 有界积分器渲染', 'renderTrench'],
   ['L0 时间泵', 'xxb:trench:lastpump:'],
@@ -83,10 +89,9 @@ const CHECKS: Array<[string, string]> = [
   ['L2 放行入账 spoke', 'noteLiveOutcome'],
   ['L2 睡眠独立 asleep', 'asleep'],
   ['L2 绕过入账 intercepted', 'intercepted'],
-  // Phase 1 与开关
-  ['heart 三态路由', 'heartRoute'],
-  ['heart 灰度名单', 'META_HEART_BYPASS_CHAT_IDS'],
-  ['时限旁路', 'hasTimedBypass'],
+  // Meta 被动消息物理节奏闸
+  ['被动节奏闸', 'evaluateMetaPassiveGate'],
+  ['被动不应期', 'META_PASSIVE_REFRACTORY_MS'],
   ['gate LLM 开关', 'TIMING_GATE_LLM_ENABLED'],
   // 反广告 · 第二张牌（回复式代发：让别的 bot 代罚）
   ['回复式代发闸', 'tryDelegateReplyCommand'],
@@ -104,9 +109,6 @@ const CHECKS: Array<[string, string]> = [
   // ASI rubric 真在测（2026-09-21）
   ['ASI 走独立 usage', 'ASI_USAGE'],
   ['ASI 未测到不写分', 'measured'],
-  // 心流 LLM 失败保句闸（2026-09-21）
-  ['失败保句闸', 'llmFailedDecision'],
-  ['保句闸寻址判定', 'isAddressedToBot'],
   // 思维链截断加额重试（2026-09-21）
   ['截断加额重试', 'claude: 空正文'],
   // 链的上游去重（2026-09-21）
@@ -235,6 +237,27 @@ const CHECKS: Array<[string, string]> = [
   // Jev / TypeSafe System One 结构化判断(lfree relay)——客户端与命令路由接入都得在包里
   ['Jev systemone 端点', 'v1/systemone'],
   ['Jev 命令路由接入', 'JEV_ENABLED'],
+  // AGI 能力与回复速度/质量机制（Stage 4 落地，Stage 5 复审补齐显式防线）
+  ['社交双核开关', 'SOCIAL_DUAL_CORE_ENABLED'],
+  ['社交双核选核', 'chooseSocialCore'],
+  ['社交双核候选仲裁', 'arbitrateSocialActCandidates'],
+  ['Deep Core Meta 接入', 'recordMetaDeepCoreSocialAct'],
+  ['认知回执总闸', 'COGNITIVE_RECEIPTS_ENABLED'],
+  ['认知回执 dispatch 去重', 'claimActionDispatch'],
+  ['认知回执投递落库', 'recordDeliveryReceipt'],
+  ['CodeAct guest pool', 'CODEACT_GUEST_POOL_ENABLED'],
+  ['CodeAct deadline 总闸', 'CODEACT_DEADLINE_ENABLED'],
+  ['AI 调用总 deadline', 'AI_CALL_DEADLINE_MS'],
+  ['Telegram 分片并发', 'TELEGRAM_SHARD_CONCURRENCY_ENABLED'],
+  ['send-guard 分层总闸', 'SEND_GUARD_LAYERED_ENABLED'],
+  ['send-guard 错误分层', 'classifySendGuardError'],
+  ['请求内 recent 快照', 'createRecentSnapshot'],
+  ['CodeAct stable prefix', 'buildCodeActStablePrefix'],
+  ['逻辑调用预算', 'CallBudget'],
+  ['任务 deadline 控制器', 'TaskDeadline'],
+  ['memory-dream 有界分片', 'Memory dream: started'],
+  ['memory-dream 结束遥测', 'Memory dream: ended'],
+  ['memory delete 超时保护', 'memory_delete_timeout'],
 ];
 
 let bundle = '';
@@ -251,6 +274,7 @@ CHECKS.push(['Meta/CodeAct 有界排队', 'codeact_isolation_queue_full']);
 CHECKS.push(['OneBot 启动连接', 'OneBot connection state']);
 CHECKS.push(['QQ/Telegram 发送隔离', 'telegram_platform_id_blocked']);
 CHECKS.push(['OneBot 未知送达停止重试', 'failed_delivery_unknown_no_retry']);
+CHECKS.push(['睡眠队列原子取走与清理', 'TAKE_PENDING_LUA']);
 CHECKS.push(['QQ 持久身份映射', 'platform_identity_refs']);
 CHECKS.push(['频道自主发帖（channel-as-chat）', 'unified tick: spoke in channel']);
 CHECKS.push(['日记发布到频道', 'Dream journal published to configured channel']);

@@ -37,7 +37,7 @@ vi.mock('../../../src/agent/predictions.js', () => ({ recordPrediction: vi.fn() 
 vi.mock('../../../src/agent/social-predictions.js', () => ({ recordSocialDeliveryPrediction: vi.fn() }));
 vi.mock('../../../src/nyatos/envelope.js', () => ({ checkEnvelope: async () => ({ ok: true, mode: 'off' }), spendEnvelope: vi.fn() }));
 vi.mock('../../../src/nyatos/trench.js', () => ({ releasePressure: vi.fn() }));
-vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn() }));
+vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn(), observeHistogram: vi.fn() }));
 vi.mock('../../../src/metrics/social-ledger.js', () => ({ recordReplySent: vi.fn() }));
 vi.mock('../../../src/subagent/post-task-window.js', () => ({ noteBotSpoke: f.postTask }));
 vi.mock('../../../src/sandbox/paths.js', () => ({ resolveSandboxRoot: () => '/synthetic-sandbox' }));

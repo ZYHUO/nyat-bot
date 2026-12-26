@@ -41,13 +41,9 @@ vi.mock('../../../../src/db/redis.js', () => ({ getRedis: () => redisMock }));
 vi.mock('../../../../src/shared/logger.js', () => ({ logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 const enqueueWaitResumeMock = vi.fn<(...args: unknown[]) => Promise<string>>(async () => 'wait-job-id');
 vi.mock('../../../../src/queue/producer.js', () => ({ enqueueWaitResume: (...args: unknown[]) => enqueueWaitResumeMock(...args) }));
-const scheduleTurnMock = vi.fn(async () => {});
-const appendPendingMock = vi.fn(async () => ({ count: 1, firstPendingAt: 0 }));
-const takeWaitAnchorMock = vi.fn(async () => ({ update: {}, chatId: -100, messageId: 42, enqueuedAt: Date.now(), obligationId: 'obl-1' }));
-vi.mock('../../../../src/queue/turn-scheduler.js', () => ({ scheduleTurn: (...args: unknown[]) => scheduleTurnMock(...args) }));
-vi.mock('../../../../src/pipeline/turn/buffer.js', () => ({ appendPending: (...args: unknown[]) => appendPendingMock(...args), takeWaitAnchor: (...args: unknown[]) => takeWaitAnchorMock(...args) }));
-vi.mock('../../../../src/pipeline/turn/flags.js', () => ({ isTurnActorChat: () => true }));
-const envValues: Record<string, unknown> = { TIMING_GATE_ENABLED: true, TIMING_STATE_TTL_SEC: 86400, TIMING_GATE_COOLDOWN_SEC: 15, TIMING_WAIT_MIN_SEC: 5, TIMING_WAIT_MAX_SEC: 120, TURN_WAIT_RESUME_ENABLED: true, NO_ACTION_BACKOFF_START_COUNT: 2, NO_ACTION_BACKOFF_CAP_SEC: 300 };
+const resumeMetaWaitAttentionMock = vi.fn(async (): Promise<boolean> => true);
+vi.mock('../../../../src/meta/timing-adapter.js', () => ({ resumeMetaWaitAttention: (...args: unknown[]) => resumeMetaWaitAttentionMock(...args) }));
+const envValues: Record<string, unknown> = { TIMING_GATE_ENABLED: true, TIMING_STATE_TTL_SEC: 86400, TIMING_GATE_COOLDOWN_SEC: 15, TIMING_WAIT_MIN_SEC: 5, TIMING_WAIT_MAX_SEC: 120, NO_ACTION_BACKOFF_START_COUNT: 2, NO_ACTION_BACKOFF_CAP_SEC: 300 };
 vi.mock('../../../../src/env.js', () => ({ env: () => envValues }));
 
 import * as runtime from '../../../../src/pipeline/timing/chat-runtime.js';
@@ -58,8 +54,7 @@ describe('wait resume obligation propagation', () => {
     store.clear();
     stringStore.clear();
     enqueueWaitResumeMock.mockClear();
-    scheduleTurnMock.mockClear();
-    appendPendingMock.mockClear();
+    resumeMetaWaitAttentionMock.mockClear();
   });
 
   it('passes obligationId into wait resume scheduling and replay', async () => {
@@ -72,6 +67,6 @@ describe('wait resume obligation propagation', () => {
       chatId: -100,
       waitResume: { ...timing, waitSec: 10, anchorMessageId: 42, obligationId: 'obl-1' },
     });
-    expect(scheduleTurnMock).toHaveBeenCalled();
+    expect(resumeMetaWaitAttentionMock).toHaveBeenCalledWith(-100, expect.objectContaining({ obligationId: 'obl-1', anchorMessageId: 42 }));
   });
 });

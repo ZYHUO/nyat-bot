@@ -85,6 +85,13 @@ describe('weekKey', () => {
     expect(weekKey(Math.floor(new Date('2026-09-05T12:00:00Z').getTime() / 1000))).toBe('2026-08-31');
     expect(weekKey(Math.floor(new Date('2026-09-07T12:00:00Z').getTime() / 1000))).toBe('2026-09-07');
   });
+
+  it('uses the Beijing week boundary (Sunday UTC late is already Monday in Beijing)', () => {
+    // 2026-09-06 16:30 UTC = 2026-09-07 00:30 北京（周一）→ 周键必须是 2026-09-07
+    expect(weekKey(Math.floor(new Date('2026-09-06T16:30:00Z').getTime() / 1000))).toBe('2026-09-07');
+    // 2026-09-06 15:30 UTC = 2026-09-06 23:30 北京（周日）→ 仍属 2026-08-31 那一周
+    expect(weekKey(Math.floor(new Date('2026-09-06T15:30:00Z').getTime() / 1000))).toBe('2026-08-31');
+  });
 });
 
 describe('auditChat', () => {

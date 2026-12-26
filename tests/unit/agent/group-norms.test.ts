@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import Database from "better-sqlite3";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { AIError } from "../../../src/shared/errors.js";
 
 let db: Database.Database;
 const callWithFallbackMock = vi.fn();
@@ -18,6 +19,7 @@ vi.mock("../../../src/env.js", () => ({
   env: () => ({
     GROUP_NORMS_INFER_USAGE: "judge",
     GROUP_NORMS_AUTO_UPDATE_ENABLED: false,
+    GROUP_NORMS_TTL_HOURS: 6,
   }),
 }));
 
@@ -30,8 +32,10 @@ const {
   saveGroupNorms,
   getGroupNorms,
   needsRefresh,
+  shouldScheduleGroupNormsRefresh,
   inferGroupNorms,
   buildNormsBlock,
+  __resetGroupNormsRefreshStateForTest,
 } = await import("../../../src/agent/group-norms.js");
 
 beforeEach(() => {
@@ -48,7 +52,14 @@ beforeEach(() => {
       "utf8",
     ),
   );
+  db.exec(
+    readFileSync(
+      join(__dirname, "../../../migrations/0109_hypothesis_update_audit.sql"),
+      "utf8",
+    ),
+  );
   callWithFallbackMock.mockReset();
+  __resetGroupNormsRefreshStateForTest();
 });
 
 describe("parseNormsOutput", () => {
@@ -73,8 +84,8 @@ describe("saveGroupNorms / getGroupNorms", () => {
     expect(n.norms).toEqual(["玩梗多", "短句"]);
     expect(n.sampleCount).toBe(30);
     // DM 不建
-    saveGroupNorms(6251541967, ["私聊风格"], 5);
-    expect(getGroupNorms(6251541967)).toBeNull();
+    saveGroupNorms(1000000001, ["私聊风格"], 5);
+    expect(getGroupNorms(1000000001)).toBeNull();
   });
 
   it("needsRefresh true when missing or stale", () => {
@@ -110,7 +121,7 @@ describe("saveGroupNorms / getGroupNorms", () => {
 describe("inferGroupNorms", () => {
   it("skips DM and too-few messages", async () => {
     expect(
-      await inferGroupNorms({ chatId: 6251541967, recentMessages: ["a", "b"] }),
+      await inferGroupNorms({ chatId: 1000000001, recentMessages: ["a", "b"] }),
     ).toBeNull();
     expect(
       await inferGroupNorms({ chatId: -100, recentMessages: ["a", "b", "c"] }),
@@ -144,6 +155,55 @@ describe("inferGroupNorms", () => {
     });
     expect(r).toBeNull();
     expect(getGroupNorms(-100123)).toBeNull();
+  });
+
+  it("suppresses reschedule after attempt even when auto-update is closed", async () => {
+    callWithFallbackMock.mockResolvedValue({ content: '["玩梗多", "短句为主"]' });
+    expect(shouldScheduleGroupNormsRefresh(-100123, 3600)).toBe(true);
+    const r = await inferGroupNorms({
+      chatId: -100123,
+      recentMessages: ["a1", "b2", "c3", "d4", "e5"],
+    });
+    expect(r).toEqual(["玩梗多", "短句为主"]);
+    expect(shouldScheduleGroupNormsRefresh(-100123, 3600)).toBe(false);
+    // Persisted candidate row suppresses refresh across memory reset too.
+    __resetGroupNormsRefreshStateForTest();
+    expect(shouldScheduleGroupNormsRefresh(-100123, 3600)).toBe(false);
+  });
+
+  it("deduplicates concurrent inferGroupNorms calls for the same chat", async () => {
+    let resolveCall!: (v: { content: string }) => void;
+    callWithFallbackMock.mockReturnValue(
+      new Promise((res) => {
+        resolveCall = res;
+      }),
+    );
+    const p1 = inferGroupNorms({
+      chatId: -100456,
+      recentMessages: ["a1", "b2", "c3", "d4", "e5"],
+    });
+    const p2 = inferGroupNorms({
+      chatId: -100456,
+      recentMessages: ["a1", "b2", "c3", "d4", "e5"],
+    });
+    expect(shouldScheduleGroupNormsRefresh(-100456, 3600)).toBe(false);
+    resolveCall({ content: '["技术讨论"]' });
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(callWithFallbackMock).toHaveBeenCalledTimes(1);
+    expect(r1).toEqual(["技术讨论"]);
+    expect(r2).toBeNull();
+  });
+
+  it("backs off on AI_CONCURRENCY_BUSY without immediate reschedule", async () => {
+    callWithFallbackMock.mockRejectedValue(
+      new AIError("AI account concurrency queue timed out", "concurrency", "unknown", "AI_CONCURRENCY_BUSY"),
+    );
+    const r = await inferGroupNorms({
+      chatId: -100789,
+      recentMessages: ["a1", "b2", "c3", "d4", "e5"],
+    });
+    expect(r).toBeNull();
+    expect(shouldScheduleGroupNormsRefresh(-100789, 3600)).toBe(false);
   });
 });
 

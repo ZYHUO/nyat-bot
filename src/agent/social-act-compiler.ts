@@ -4,7 +4,7 @@
 // separates unavailable media from text delivery, and never calls an adapter.
 // The sender remains the only component that can create a Telegram side effect.
 
-import { socialActProposalSchema, type SocialActProposal } from './social-act.js';
+import { socialActProposalSchema, type SocialActMedia, type SocialActProposal } from './social-act.js';
 import type { CapabilitySnapshot } from './nyatos-contracts.js';
 import { scopeKey, type CognitiveScope } from '../shared/cognitive-scope.js';
 
@@ -17,15 +17,25 @@ export interface CompiledSocialActBubble {
 export interface DeferredSocialActMedia {
   kind: string;
   purpose: string;
-  reason: 'capability_unknown' | 'capability_unavailable' | 'limit_exceeded';
+  reason:
+    | 'capability_unknown'
+    | 'capability_unavailable'
+    | 'limit_exceeded'
+    | 'transport_unavailable'
+    | 'invalid_source';
 }
 
 export interface SocialActExecutionPlan {
   scope: CognitiveScope;
   intent: SocialActProposal['intent'];
+  /** Host-owned reply target carried from the proposal, never inferred from text. */
+  replyToMessageId?: number;
   bubbles: CompiledSocialActBubble[];
+  /** Media the host capability snapshot explicitly approved for execution. */
+  media: SocialActMedia[];
   deferredMedia: DeferredSocialActMedia[];
   reaction?: string;
+  typing?: SocialActProposal['typing'];
   followUp?: SocialActProposal['followUp'];
   blockedReasons: string[];
   executable: boolean;
@@ -87,32 +97,41 @@ export function compileSocialActProposal(
     }))
     .filter((bubble) => bubble.text.length > 0);
 
-  if (value.bubbles.length > capability.limits.maxBubbles) blockedReasons.push('bubble_limit_exceeded');
-  if (capability.observed.canSendText === false && bubbles.length > 0) blockedReasons.push('text_capability_unavailable');
-  if (bubbles.length === 0 && value.intent !== 'pause' && value.intent !== 'observe') blockedReasons.push('no_text_action');
-
   const deferredMedia: DeferredSocialActMedia[] = [];
-  for (const [index, media] of value.media.entries()) {
+  const media: SocialActMedia[] = [];
+  for (const [index, item] of value.media.entries()) {
     if (index >= capability.limits.maxMediaItems) {
-      deferredMedia.push({ kind: media.kind, purpose: media.purpose, reason: 'limit_exceeded' });
+      deferredMedia.push({ kind: item.kind, purpose: item.purpose, reason: 'limit_exceeded' });
       continue;
     }
-    const available = mediaCapability(capability, media.kind);
+    const available = mediaCapability(capability, item.kind);
     if (available === false) {
-      deferredMedia.push({ kind: media.kind, purpose: media.purpose, reason: 'capability_unavailable' });
+      deferredMedia.push({ kind: item.kind, purpose: item.purpose, reason: 'capability_unavailable' });
     } else if (available === null) {
-      deferredMedia.push({ kind: media.kind, purpose: media.purpose, reason: 'capability_unknown' });
+      deferredMedia.push({ kind: item.kind, purpose: item.purpose, reason: 'capability_unknown' });
+    } else {
+      media.push(item);
     }
+  }
+
+  if (value.bubbles.length > capability.limits.maxBubbles) blockedReasons.push('bubble_limit_exceeded');
+  if (capability.observed.canSendText === false && bubbles.length > 0) blockedReasons.push('text_capability_unavailable');
+  if (bubbles.length === 0 && media.length === 0 && value.intent !== 'pause' && value.intent !== 'observe') {
+    blockedReasons.push('no_text_action');
   }
 
   return {
     scope: value.scope,
     intent: value.intent,
+    ...(value.replyToMessageId === undefined ? {} : { replyToMessageId: value.replyToMessageId }),
     bubbles,
+    media,
     deferredMedia,
     ...(value.reaction ? { reaction: value.reaction } : {}),
+    ...(value.typing ? { typing: value.typing } : {}),
     ...(value.followUp ? { followUp: value.followUp } : {}),
     blockedReasons,
-    executable: blockedReasons.length === 0 && (bubbles.length > 0 || value.intent === 'pause' || value.intent === 'observe'),
+    executable: blockedReasons.length === 0
+      && (bubbles.length > 0 || media.length > 0 || value.intent === 'pause' || value.intent === 'observe'),
   };
 }

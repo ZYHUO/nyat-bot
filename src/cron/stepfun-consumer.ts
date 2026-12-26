@@ -10,10 +10,10 @@
 // 路由:群反思走 reflectChat → REFLECTION_USAGE;跨上下文合并走 mergeGlobalProfile
 // → PROFILE_MERGE_USAGE(引擎本身不做模型路由,复用这俩已导出函数各自的 usage)。默认关。
 //
-// 内部时限(TICK_DEADLINE_MS):safeRun 的超时用 Promise.race,**不会取消**已在跑的
-// p-limit 任务;若一 tick 因 StepFun 拥塞跑过 60s,下一分钟的 cron tick 会与之重叠、
-// 叠加占用共享的 8 并发账号 → 挤到用户可见的 reply/judge。故引擎自带墙钟时限:超时后
-// 不再启动新工作项,把单 tick 的在飞时间收敛在一个 tick 间隔内,杜绝跨 tick 重叠。
+// 内部时限(TICK_DEADLINE_MS):safeRun 超时会传 AbortSignal 并请求取消,但 p-limit
+// 不会自行中断已在飞的调用;若一 tick 因 StepFun 拥塞跑过 60s,下一分钟的 cron tick
+// 会与之重叠、叠加占用共享的 8 并发账号 → 挤到用户可见的 reply/judge。故引擎自带
+// 墙钟时限:超时后不再启动新工作项,把单 tick 的在飞时间收敛在一个 tick 间隔内。
 
 import pLimit from 'p-limit';
 import { env } from '../env.js';

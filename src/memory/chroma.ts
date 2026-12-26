@@ -3,7 +3,7 @@ import { getMemoryEmbedder } from './embedding.js';
 // 长期记忆向量库客户端 (Qdrant-backed)
 // ────────────────────────────────────────
 // - 写入：投影 outbox 开启时先落权威正文/意图，再异步投影；旧模式仍异步写入
-// - 读取：语义搜索，填 retriever.ts 的 semantic 路
+// - 读取：语义搜索，供 Meta/CodeAct 与 subagent 记忆检索使用
 // - Embedding：@xenova/transformers 384-dim，同模型本地引擎或显式配置的独立计算服务。模型由
 //   MEMORY_EMBED_MODEL 指定 —— 默认的 all-MiniLM-L6-v2 是**英文单语**模型，对中文
 //   实测同义/无关区分度仅 0.14(无关句对 0.72 高于英文同义句对 0.70)，即检索结果
@@ -28,6 +28,7 @@ import { isValidConversationScope, resolveConversationScope, samePlatformAccount
 import { inspectOwnerMemorySource, resolveOwnerDmReadContext, type OwnerDmReadContext, type OwnerMemoryPrincipal, type OwnerMemoryProvenance } from '../shared/owner-memory-scope.js';
 import { authoritativeMemoryPayload, hasMemorySourceAuthority, persistMemorySource, retractMemorySources } from './source-store.js';
 import { drainMemoryProjections } from './projection-worker.js';
+import { RRF_K } from './fusion.js';
 import type { ConfirmedDeliveryPart } from '../shared/delivery-result.js';
 import { createMessageEventIdentity } from '../shared/event-identity.js';
 import { findMessageRef } from '../platform/identity-store.js';
@@ -40,7 +41,12 @@ import { fromTelegramChatId } from '../platform/identity.js';
  */
 export type ScoredMessage = FormattedMessage & VisibilityFields & {
   score?: number;
+  vectorScore?: number;
+  lexicalRank?: number;
+  fusedScore?: number;
 };
+
+type LexicalMemoryHit = ScoredMessage & { lexicalRank: number };
 
 /** Separate owner audience; source fields are never relabelled as public/current. */
 export type OwnerMemoryHit = ScoredMessage & { sourceChatId: number; ownerRecall: OwnerMemoryProvenance };
@@ -419,13 +425,46 @@ async function _searchMemoryInner(
   if (lexical.length === 0) return applyMinScore(localSemantic, { chatId }).slice(0, topK);
 
   // 阈值只施加于语义路 —— 词法路没有可比的 [0,1] 分数,拿余弦阈值卡它没有意义。
-  const { rrfFuse } = await import('./fusion.js');
-  const fused = rrfFuse<ScoredMessage>(
-    [applyMinScore(localSemantic, { chatId }), lexical],
-    (m) => `${m.sourceChatId ?? chatId}_${m.messageId}`,
-    { limit: topK },
-  );
-  return fused;
+  const filteredSemantic = applyMinScore(localSemantic, { chatId });
+  return fuseHybridHits(filteredSemantic, lexical, topK);
+}
+
+function fuseHybridHits(semantic: ScoredMessage[], lexical: LexicalMemoryHit[], limit: number): ScoredMessage[] {
+  const semanticByKey = new Map(semantic.map(hit => [memoryHitKey(hit), hit]));
+  const lexicalByKey = new Map(lexical.map(hit => [memoryHitKey(hit), hit]));
+  const fusedScore = new Map<string, number>();
+  for (const list of [semantic, lexical]) {
+    const seen = new Set<string>();
+    let rank = 0;
+    for (const hit of list) {
+      const key = memoryHitKey(hit);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      rank += 1;
+      fusedScore.set(key, (fusedScore.get(key) ?? 0) + 1 / (RRF_K + rank));
+    }
+  }
+  return [...new Set([...semanticByKey.keys(), ...lexicalByKey.keys()])]
+    .map(key => {
+      const vector = semanticByKey.get(key);
+      const lexicalHit = lexicalByKey.get(key);
+      const base = vector ?? lexicalHit!;
+      return {
+        ...base,
+        score: vector?.score,
+        ...(vector?.vectorScore !== undefined ? { vectorScore: vector.vectorScore } : {}),
+        ...(lexicalHit ? { lexicalRank: lexicalHit.lexicalRank } : {}),
+        fusedScore: fusedScore.get(key)!,
+      } satisfies ScoredMessage;
+    })
+    .sort((a, b) => (b.fusedScore ?? 0) - (a.fusedScore ?? 0)
+      || (b.vectorScore ?? -1) - (a.vectorScore ?? -1)
+      || (a.lexicalRank ?? 0) - (b.lexicalRank ?? 0))
+    .slice(0, limit);
+}
+
+function memoryHitKey(hit: ScoredMessage): string {
+  return `${hit.sourceChatId}_${hit.messageId}`;
 }
 
 /**
@@ -437,7 +476,7 @@ async function lexicalPath(
   chatId: number,
   query: string,
   limit: number,
-): Promise<ScoredMessage[]> {
+): Promise<LexicalMemoryHit[]> {
   try {
     const [{ getDb }, { searchLexical }] = await Promise.all([
       import('../db/sqlite.js'),
@@ -464,7 +503,10 @@ async function lexicalPath(
         } else byMid.set(mid, m);
       }
     }
-    const local = rows.map((r) => byMid.get(r.chromaId)).filter((m): m is ScoredMessage => m !== undefined);
+    const local = rows.flatMap((r) => {
+      const message = byMid.get(r.chromaId);
+      return message ? [{ ...message, lexicalRank: r.rank }] : [];
+    });
     return scrubMemoryHits(local, chatId).kept;
   } catch (err) {
     logger.debug({ err, chatId }, 'lexical path failed (non-critical, falling back to vector-only)');
@@ -543,6 +585,7 @@ function hitToMessage(hit: { payload?: Record<string, unknown> | null; score?: n
     textContent: doc,
     isForwarded: false,
     score,
+    ...(score !== undefined ? { vectorScore: score } : {}),
     visibility,
     sourceChatId,
     ...(sourcePlatform !== undefined ? { sourcePlatform } : {}),
@@ -635,7 +678,7 @@ async function searchOwnerMemoryInner(context: OwnerDmReadContext, query: string
  *
  * **双 flag fail-closed 在本函数内收口**(不再靠调用方自觉)。原先的约定是"仅
  * MEMORY_CROSS_CONTEXT_ENABLED && MEMORY_VISIBILITY_ENABLED 同开时才应由调用方启用",
- * retriever.retrieveCrossContext 照做了,但 subagent 的 host-api.recallPerson 漏了 ——
+ * 旧 retriever 已退役删除；subagent 的 host-api.recallPerson 仍必须遵守同一 visibility 规则 ——
  * 当时 scrubMemoryHits 在 MEMORY_VISIBILITY_ENABLED=false 时曾是空操作，于是
  * 任意群成员可让 CodeAct 模型对任意 uid 调 recallPerson,把受害者 DM 原文取回并念到群里。
  * 现在 scrub 永不关闭；两个 feature flag 只控制是否启用跨上下文召回。
@@ -731,7 +774,8 @@ export async function searchMemoryForInjection(
   const kept = hits.filter((m) => {
     // Local source proof is required even for public records.
     if (m.sourceChatId !== chatId) return false;
-    return typeof m.score === 'number' && m.score >= floor;
+    return (typeof m.vectorScore === 'number' && m.vectorScore >= floor)
+      || (typeof m.lexicalRank === 'number' && Number.isFinite(m.lexicalRank));
   });
 
   const dropped = hits.length - kept.length;
@@ -743,18 +787,64 @@ export async function searchMemoryForInjection(
   return kept;
 }
 
-/** Delete memory entries by their string id (`${chatId}_${messageId}`). */
-export async function deleteMemories(ids: string[]): Promise<number> {
-  if (ids.length === 0) return 0;
-  if (env().MEMORY_PROJECTION_OUTBOX_ENABLED === true || hasMemorySourceAuthority()) retractMemorySources(ids);
-  if (env().MEMORY_PROJECTION_OUTBOX_ENABLED === true) {
-    // Retraction is immediate at the authority/read boundary; remote deletion is
-    // retryable. Never acknowledge forgetting before the tombstone is durable.
-    return ids.length;
-  }
+export interface DeleteMemoriesOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+class MemoryDeleteTimeout extends Error {}
+
+function throwIfDeleteAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw signal.reason ?? new Error('memory_delete_aborted');
+}
+
+/** Bound the await even when a client does not expose per-request cancellation. */
+async function boundedMemoryDelete<T>(operation: () => Promise<T>, options: DeleteMemoriesOptions): Promise<T> {
+  throwIfDeleteAborted(options.signal);
+  const timeoutMs = Math.max(1, options.timeoutMs ?? 5_000);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
   try {
-    const store = await getStore();
-    await store.delete(collectionName(), { points: ids.map(midToPointId), wait: false });
+    const deadline = new Promise<never>((_, reject) => {
+      onAbort = () => reject(options.signal?.reason ?? new Error('memory_delete_aborted'));
+      options.signal?.addEventListener('abort', onAbort, { once: true });
+      timer = setTimeout(() => reject(new MemoryDeleteTimeout('memory_delete_timeout')), timeoutMs);
+    });
+    const result = await Promise.race([operation(), deadline]);
+    throwIfDeleteAborted(options.signal);
+    return result;
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (onAbort) options.signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+/** Delete memory entries by their string id (`${chatId}_${messageId}`). */
+export async function deleteMemories(ids: string[], options: DeleteMemoriesOptions = {}): Promise<number> {
+  if (ids.length === 0) return 0;
+  try {
+    throwIfDeleteAborted(options.signal);
+    if (env().MEMORY_PROJECTION_OUTBOX_ENABLED === true || hasMemorySourceAuthority()) retractMemorySources(ids);
+    throwIfDeleteAborted(options.signal);
+    if (env().MEMORY_PROJECTION_OUTBOX_ENABLED === true) {
+      // Retraction is immediate at the authority/read boundary; remote deletion is
+      // retryable. Never acknowledge forgetting before the tombstone is durable.
+      // The projection worker removes local sidecars only after its tombstone
+      // delete succeeds. A failed/late remote projection must remain retryable.
+      return ids.length;
+    }
+    await boundedMemoryDelete(async () => {
+      const store = await getStore();
+      // Wait for Qdrant to confirm the delete before dropping sidecar rows.
+      // A timeout/failure returns 0 and leaves metadata available for retry.
+      return store.delete(collectionName(), {
+        points: ids.map(midToPointId),
+        wait: true,
+        // The SDK applies this as a fetch AbortSignal, so a timed-out HTTP
+        // request is cancelled instead of lingering for its 300s default.
+        timeout: Math.max(1, Math.ceil((options.timeoutMs ?? 5_000) / 1_000)),
+      });
+    }, options);
     // 必须同步删词法索引。只删向量库的话索引会单向泄漏 —— 遗忘 cron 每天删一批,
     // BM25 却继续召回这些"已被遗忘"的记忆,而且回 Qdrant 取 payload 会取空、
     // 被 lexicalPath 静默滤掉,表现为"混合检索莫名其妙少了几条",极难定位。
@@ -778,7 +868,8 @@ export async function deleteMemories(ids: string[]): Promise<number> {
     }
     return ids.length;
   } catch (err) {
-    logger.warn({ err, count: ids.length }, 'deleteMemories failed (non-critical)');
+    const timedOut = err instanceof MemoryDeleteTimeout;
+    logger.warn({ err, count: ids.length, timedOut }, timedOut ? 'deleteMemories timed out — metadata retained' : 'deleteMemories failed (non-critical)');
     return 0;
   }
 }

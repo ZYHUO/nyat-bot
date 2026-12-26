@@ -32,6 +32,7 @@ vi.mock('../../../src/shared/logger.js', () => ({
 }));
 vi.mock('../../../src/ai/events.js', () => ({ emitLlmResult: vi.fn(), emitLlmError: vi.fn() }));
 
+import { emitLlmError } from '../../../src/ai/events.js';
 import { callWithFallback } from '../../../src/ai/fallback.js';
 
 const res = (content: string, label: string) => ({
@@ -47,20 +48,45 @@ beforeEach(() => {
 });
 
 describe('hedge loser abort 不计熔断 (2026-08-07 outage)', () => {
+  it('does not count a primary cancelled by the winning hedge as a provider error', async () => {
+    vi.mocked(emitLlmError).mockClear();
+    const aborted = vi.fn();
+    callModelMock.mockImplementation((label: { name: string }, _messages, { signal }: { signal: AbortSignal }) => {
+      if (label.name === 'hedge') return Promise.resolve(res('ok', label.name));
+      return new Promise((_resolve, reject) => signal.addEventListener('abort', () => {
+        aborted();
+        reject(signal.reason);
+      }, { once: true }));
+    });
+    expect((await callWithFallback(opts)).label).toBe('hedge');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(aborted).toHaveBeenCalledOnce();
+    expect(recordFailureMock).not.toHaveBeenCalled();
+    expect(emitLlmError).not.toHaveBeenCalled();
+    expect(recordSuccessMock.mock.calls).toEqual([['hedge-model']]);
+  });
+
+  it('does not retry a successful provider response when breaker reset fails', async () => {
+    recordSuccessMock.mockRejectedValueOnce(new Error('redis offline'));
+    callModelMock.mockImplementation(({ name }) => Promise.resolve(res('ok', name)));
+    expect((await callWithFallback({ ...opts, allowHedge: false })).label).toBe('primary');
+    expect(callModelMock).toHaveBeenCalledOnce();
+    expect(recordFailureMock).not.toHaveBeenCalled();
+  });
+
   it('hedge 赢、主跳慢到 hedgeDelay 后失败 → 主跳计失败,hedge 只记成功不记失败', async () => {
-    callModelMock.mockImplementation((label?: { name: string }, _m?: unknown, o?: { signal?: AbortSignal }) => {
-      if (label?.name === 'primary') {
-        return new Promise((_res, rej) => {
-          o?.signal?.addEventListener('abort', () => rej(o.signal.reason ?? new Error('aborted')));
-          setTimeout(() => rej(new Error('primary timeout')), 30);
-        });
+    // Fail after the hedge starts, but before it wins. A timer firing after
+    // cancellation never exercises the genuine timeout that this test pins.
+    let timeOut!: () => void;
+    callModelMock.mockImplementation(({ name }) => {
+      if (name === 'primary') {
+        return new Promise((_resolve, reject) => { timeOut = () => reject(new Error('primary timeout')); });
       }
-      return Promise.resolve(res('hedge-win', label?.name ?? '?'));
+      timeOut();
+      return new Promise(resolve => setImmediate(() => resolve(res('hedge-win', name))));
     });
     const r = await callWithFallback(opts);
     expect(r.content).toBe('hedge-win');
-    // The winner may return before the aborted loser's asynchronous lease cleanup
-    // completes. Keep the exact failure count, but observe it after settlement.
     await vi.waitFor(() => {
       expect(recordFailureMock.mock.calls.filter((c) => c[0] === 'primary-model')).toHaveLength(1);
     });

@@ -42,7 +42,7 @@ vi.mock('../../../src/tracking/self-history.js', () => ({ recordSelfReply: vi.fn
 vi.mock('../../../src/tracking/person-identity.js', () => ({ getPersonIdentity: () => null, buildCrossGroupInjection: () => '' }));
 vi.mock('../../../src/knowledge/sticker/store.js', () => ({ getReadyStickersByIntent: () => [] }));
 vi.mock('../../../src/memory/chroma.js', () => ({ searchMemory: vi.fn(), searchMemoryByUser: vi.fn() }));
-vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn() }));
+vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn(), observeHistogram: vi.fn() }));
 vi.mock('../../../src/sandbox/paths.js', () => ({ resolveSandboxRoot: () => '/synthetic-sandbox' }));
 
 import { createHostApi } from '../../../src/subagent/host-api.js';
@@ -207,5 +207,22 @@ describe('QQ attachment actual host boundary', () => {
     expect(api.runtime.didProduce()).toBe(true);
     expect(f.context).toHaveBeenCalledOnce();
     expect(f.held.size).toBe(0);
+  });
+
+  it('bounds flushing when an attachment promise never settles', async () => {
+    f.media.mockImplementation(() => new Promise<number>(() => {}));
+    const api = host();
+    void api.telegram.sendTextFile!('pending.txt', 'pending').catch(() => undefined);
+    await vi.waitFor(() => expect(f.media).toHaveBeenCalledOnce());
+    vi.useFakeTimers();
+    try {
+      const drained = vi.fn();
+      const flushing = api.runtime.flushBookkeeping().then(drained);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await flushing;
+      expect(drained).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

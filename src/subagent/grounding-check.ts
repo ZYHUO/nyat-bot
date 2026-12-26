@@ -2,7 +2,7 @@
 // 接地性守卫 — "这个具体数字/事实，聊天里有人提过吗"
 // ────────────────────────────────────────
 //
-// 2026-09-19 05:15 生产事故（群 -1002943259956）：群友白咪城发了一句
+// 2026-09-19 05:15 生产事故（群 -1001000000012）：群友示例群友A发了一句
 // 「（想到瞭不好的東西）」——纯情绪、**没有任何话题**，锚定的还是 1.5 小时前
 // 的「她好好看——」（同样没有话题）。bot 回了「2698 换块屏，苹果这刀法确实狠喵」，
 // 而这条话题在整个聊天里**从未出现过**（排查：本群 441 条 Qdrant 历史零命中、
@@ -39,7 +39,7 @@ export async function checkUngroundedClaim(
   candidate: string,
   recentChat: readonly string[],
   direction: string,
-  opts?: { chatId?: number; visibility?: 'private' | 'contextual' | 'public' },
+  opts?: { chatId?: number; visibility?: 'private' | 'contextual' | 'public'; timeoutMs?: number },
 ): Promise<GroundingResult> {
   if (!statesConcreteFact(candidate)) return NEVER_FLAG;
   const ctx = recentChat.map((t) => t.trim()).filter(Boolean).slice(-15);
@@ -56,6 +56,7 @@ export async function checkUngroundedClaim(
     state,
     chatId: opts?.chatId,
     visibility: opts?.visibility,
+    ...(opts?.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
     questions: {
       topic_in_chat: {
         kind: 'noul',

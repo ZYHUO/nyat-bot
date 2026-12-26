@@ -159,7 +159,6 @@ export function getOneBotRuntimeStatus() {
     reactionFeedback: 'upstream-dependent-unverified',
     groupFileSource: env().ONEBOT_GROUP_FILE_SOURCE,
     cadence: { directQuietMs: env().META_DIRECT_COALESCE_MS, directMaxMs: env().META_DIRECT_COALESCE_MAX_MS,
-      groupQuietMs: env().META_QQ_GROUP_COALESCE_MS, groupMaxMs: env().META_QQ_GROUP_COALESCE_MAX_MS,
-      heartRefractoryMs: env().META_QQ_HEART_REFRACTORY_MS, mentionsUseHeart: env().META_QQ_MENTION_HEART_ENABLED },
+      passiveRefractoryMs: env().META_QQ_PASSIVE_REFRACTORY_MS },
   };
 }

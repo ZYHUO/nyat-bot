@@ -57,7 +57,7 @@ vi.mock('../../../../src/shared/config.js', () => ({
 vi.mock('../../../../src/bot/bot.js', () => ({
   getBotIdentity: (chatId?: number) => chatId === QQ_CHAT
     ? { uid: QQ_SELF, username: '', displayName: 'QQ喵', nicknames: ['QQ喵'] }
-    : { uid: 9, username: 'hunhebi_bot', displayName: '啾咪囝', nicknames: ['啾咪囝', '本喵'] },
+    : { uid: 9, username: 'example_nyat_bot', displayName: '啾咪囝', nicknames: ['啾咪囝', '本喵'] },
   getBotUid: () => 9,
 }));
 
@@ -100,7 +100,7 @@ describe('isAddressedToBot', () => {
   });
 
   it('@username → 是', () => {
-    expect(isAddressedToBot(msg({ textContent: '@hunhebi_bot 在吗' }), 9)).toBe(true);
+    expect(isAddressedToBot(msg({ textContent: '@example_nyat_bot 在吗' }), 9)).toBe(true);
   });
 
   it('叫昵称 → 是', () => {
@@ -120,7 +120,7 @@ describe('isAddressedToBot', () => {
     expect(isAddressedToBot(msg({ textContent: `@${QQ_SELF}在吗` }), QQ_SELF, QQ_CHAT)).toBe(true);
     expect(isAddressedToBot(msg({ textContent: `@${QQ_SELF + 1} 在吗` }), QQ_SELF, QQ_CHAT)).toBe(false);
     expect(isAddressedToBot(msg({ textContent: `@${QQ_SELF}1` }), QQ_SELF, QQ_CHAT)).toBe(false);
-    expect(isAddressedToBot(msg({ textContent: '@hunhebi_bot 在吗' }), QQ_SELF, QQ_CHAT)).toBe(false);
+    expect(isAddressedToBot(msg({ textContent: '@example_nyat_bot 在吗' }), QQ_SELF, QQ_CHAT)).toBe(false);
     expect(isAddressedToBot(msg({ textContent: 'QQ喵 在吗' }), QQ_SELF, QQ_CHAT)).toBe(true);
     expect(isAddressedToBot(msg({ replyTo: { uid: 9, messageId: 8 } }), QQ_SELF, QQ_CHAT)).toBe(false);
   });
@@ -174,7 +174,7 @@ describe('心流 LLM 失败时的保句闸', () => {
   it('① 被直接叫到 + LLM 全挂 → wait（保句），不 pass（丢弃）', async () => {
     callModelMock.mockRejectedValue(netError());
     const d = await heartDecision(
-      baseInput({ message: { role: 'user', uid: 1, messageId: 9, textContent: '@hunhebi_bot 这个多少钱', timestamp: 0, isForwarded: false } as FormattedMessage }),
+      baseInput({ message: { role: 'user', uid: 1, messageId: 9, textContent: '@example_nyat_bot 这个多少钱', timestamp: 0, isForwarded: false } as FormattedMessage }),
     );
     expect(d.act).toBe('wait');
     expect(d.why).toBe('llm_failed_keep_addressed');
@@ -203,7 +203,7 @@ describe('心流 LLM 失败时的保句闸', () => {
     envValues.HEART_LLM_FAIL_KEEP_ADDRESSED = false;
     callModelMock.mockRejectedValue(netError());
     const d = await heartDecision(
-      baseInput({ message: { role: 'user', uid: 1, messageId: 9, textContent: '@hunhebi_bot 在吗', timestamp: 0, isForwarded: false } as FormattedMessage }),
+      baseInput({ message: { role: 'user', uid: 1, messageId: 9, textContent: '@example_nyat_bot 在吗', timestamp: 0, isForwarded: false } as FormattedMessage }),
     );
     expect(d.act).toBe('pass');
     expect(d.why).toBe('llm_failed');
@@ -212,7 +212,7 @@ describe('心流 LLM 失败时的保句闸', () => {
   it('④ LLM 正常时不受影响（这条路只在失败时走）', async () => {
     callModelMock.mockResolvedValue({ content: '{"act":"reply","path":"chat","why":"ok"}', tokenUsage: { prompt: 1, completion: 1, total: 2 }, model: 'm', label: 'l', latencyMs: 1 });
     const d = await heartDecision(
-      baseInput({ message: { role: 'user', uid: 1, messageId: 9, textContent: '@hunhebi_bot 在吗', timestamp: 0, isForwarded: false } as FormattedMessage }),
+      baseInput({ message: { role: 'user', uid: 1, messageId: 9, textContent: '@example_nyat_bot 在吗', timestamp: 0, isForwarded: false } as FormattedMessage }),
     );
     expect(d.act).toBe('reply');
     expect(d.why).toBe('ok');
@@ -222,7 +222,7 @@ describe('心流 LLM 失败时的保句闸', () => {
     delete envValues.HEART_LLM_FAIL_KEEP_ADDRESSED;
     callModelMock.mockRejectedValue(netError());
     const d = await heartDecision(
-      baseInput({ message: { role: 'user', uid: 1, messageId: 9, textContent: '@hunhebi_bot 在吗', timestamp: 0, isForwarded: false } as FormattedMessage }),
+      baseInput({ message: { role: 'user', uid: 1, messageId: 9, textContent: '@example_nyat_bot 在吗', timestamp: 0, isForwarded: false } as FormattedMessage }),
     );
     expect(d.act).toBe('pass');
   });

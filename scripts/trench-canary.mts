@@ -209,9 +209,7 @@ console.log(`  legacy 实际发送：${logCount('"msg":"Reply sent"')}｜Meta �
 console.log(`  读法：stackOnly 占 legacy 总终止的 ${(cheap + stackOnly) > 0 ? ((stackOnly / (cheap + stackOnly)) * 100).toFixed(1) : '0'}%。`);
 console.log(`        这个数越小，"删决策栈"越接近无行为变化——但它永远不该归零后才删。`);
 
-// 分群对照：按群灰度实验（META_HEART_BYPASS_CHAT_IDS）的唯一可读出口。
-// 没有它，"旁路了某个群"和"没旁路"在数字上分不开——而这个会话的教训是：
-// 一个读不出组间差异的实验等于没做。
+// 分群对照：Heart 旁路实验已退役，保留每群发送率作为历史读数。
 // ── 定向债读数（实验 B 的主判据，跑之前就已写死）─────────────────────
 // 醒来后回复里有多少瞄向债主。基线实测 0%（13 次回复 / 0 命中）。
 // 论文 §九·补六：实验 B（TRENCH_DEBT_ATTENTION_ENABLED）预测 ≥25%。
@@ -249,12 +247,8 @@ try {
   console.log('  （定向债读数失败）', String(e).slice(0, 120));
 }
 
-console.log('\n【分群对照】每群的发送率（旁路实验的读数）');
-let bypassList: number[] = [];
-try {
-  const { env } = await import('../src/env.js');
-  bypassList = env().META_HEART_BYPASS_CHAT_IDS;
-} catch { /* 读不到名单就只报分群，不标旁路 */ }
+console.log('\n【分群对照】每群的发送率');
+const bypassList: number[] = [];
 try {
   const cutoff = SINCE ?? (Math.floor(Date.now() / 1000) - DAYS * 86400);
   const untilClause = UNTIL ? ` AND ts < ${UNTIL}` : '';

@@ -8,13 +8,15 @@ const f = vi.hoisted(() => ({ db: null as unknown as Database.Database, unavaila
   config: { ONEBOT_ACCOUNT_ID: '42', META_ATTENTION_TOP_N: 20, META_L0_COALESCE_MS: 0,
     META_DIRECT_COALESCE_MS: 0, META_DIRECT_COALESCE_MAX_MS: 2000,
     META_SUBAGENT_ENABLED: true, CODEACT_ISOLATION_ENABLED: true, META_SUBAGENT_CHAT_IDS: [], META_ACTIVATED_AT_SEC: 1 },
-  raw: [] as string[], archive: vi.fn(async (..._args: unknown[]) => 1), loadTask: vi.fn(async (): Promise<string | null> => null),
+  raw: [] as string[], processing: [] as string[], archive: vi.fn(async (..._args: unknown[]) => 1), loadTask: vi.fn(async (): Promise<string | null> => null),
 }));
 vi.mock('../../../src/env.js', () => ({ env: () => f.config }));
 vi.mock('../../../src/db/sqlite.js', () => ({ getDb: () => { if (f.unavailable) throw new Error('synthetic offline'); return f.db; } }));
 vi.mock('../../../src/db/redis.js', () => ({ getRedis: () => ({
   hsetnx: f.archive, hget: f.loadTask, mget: async (...keys: string[]) => keys.map(() => null),
-  eval: async () => f.raw.splice(0), lrange: async () => f.raw,
+  eval: async () => { const claimed = f.raw.splice(0); f.processing.push(...claimed); return claimed; },
+  lrange: async (key: string) => key === 'xxb:meta:attention:processing' ? f.processing : f.raw,
+  del: async (key: string) => { if (key === 'xxb:meta:attention:processing') f.processing.length = 0; else f.raw.length = 0; return 1; },
   multi: () => { const pipe = { lpush: (_key: string, raw: string) => { f.raw.unshift(raw); return pipe; },
     rpush: (_key: string, raw: string) => { f.raw.push(raw); return pipe; }, ltrim: () => pipe, exec: async () => [] }; return pipe; },
 }) }));
@@ -43,7 +45,7 @@ function callback(t: DispatchTask): SubagentCallback {
   return { id: 'callback', taskId: t.id, chatId: t.chatId, summary: 'private synthetic result', createdAt: Date.now(), ok: true };
 }
 beforeEach(() => {
-  vi.clearAllMocks(); _resetGlobalState(); _resetAttentionAccumulator(); f.raw.length = 0; f.unavailable = false;
+  vi.clearAllMocks(); _resetGlobalState(); _resetAttentionAccumulator(); f.raw.length = 0; f.processing.length = 0; f.unavailable = false;
   f.config.ONEBOT_ACCOUNT_ID = '42'; f.archive.mockResolvedValue(1); f.loadTask.mockResolvedValue(null);
   f.db = new Database(':memory:');
   for (const name of ['0118_platform_identity.sql', '0120_onebot_notices.sql']) {

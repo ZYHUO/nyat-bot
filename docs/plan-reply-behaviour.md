@@ -122,12 +122,12 @@ npx tsx scripts/session-report.mts 3 | grep -A2 '每任务开口次数'
 
 ## 一、现场（唯一事实来源）
 
-群 `-1003184176508`，2026-09-23 15:05 UTC（23:05 CST）：
+群 `-1001000000002`，2026-09-23 15:05 UTC（23:05 CST）：
 
 ```
 15:05:10 IN  global-warp有无搞头
 15:05:16 IN  3U 预计100地区                                    ← 没 @ 没回复
-15:05:20 Delegation: command sent → bot=uzumaru_geoip_bot cmd=/geo   ← 无参数
+15:05:20 Delegation: command sent → bot=example_geoip_bot cmd=/geo   ← 无参数
 15:05:22 IN  Please provide an IP or domain / Usage: /geo IP_or_domain
 15:05:34 IN  sb
 15:05:35 agent: message routed to running long task as interrupt
@@ -264,7 +264,7 @@ review 还会把它当方案：
 
 **(a) 观测（round 170）**：`host sendText` / `continuation` 加 `taskId`。
 （之前两条都不带，于是"一个任务发了几个气泡"从日志里算不出来。）
-✅ **生产已验证**（2026-09-24 18:33 UTC）：第一条带 `taskId` 的 `host sendText` 出现（chat=-1003821093564　task=ee6ca857　parts=1）。全链路：
+✅ **生产已验证**（2026-09-24 18:33 UTC）：第一条带 `taskId` 的 `host sendText` 出现（chat=-1001000000009　task=ee6ca857　parts=1）。全链路：
 
 ```
 18:33:18  Meta dispatch.taskToGroup
@@ -361,7 +361,7 @@ dist grep 没有（`verify-deploy.mts` 无此项）、`verify-integration.mts` �
 
 ## 五、验证总原则（每步都要过）
 
-1. `export PATH=/opt/node22/bin:$PATH && npm run typecheck && npm run lint && npm run test`
+1. `export PATH=/opt/nyatbot-runtime/bin:$PATH && npm run typecheck && npm run lint && npm run test`
 2. `npx tsx scripts/verify-deploy.mts`（新机制加 CHECKS）
 3. `npx tsx scripts/verify-integration.mts`（新机制要**真的调一次**，不只 grep 字符串）
 4. 新闸必须 `logger.info` + `incrCounter`，能回答"拦了多少、拦的是什么"

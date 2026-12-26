@@ -16,7 +16,6 @@ vi.mock('../../../src/db/redis.js', () => ({ getRedis: () => ({ get: vi.fn(), se
 vi.mock('../../../src/env.js', () => ({ env: () => ({
   BOT_TOKEN: 'x', BOT_USERNAME: 'bot', REDIS_URL: 'redis://127.0.0.1:6379/0', SQLITE_PATH: ':memory:',
   SANDBOX_ENABLED: false, CODEACT_BANNED_WORDS: [], PROMISE_LOOP_ENABLED: false,
-  REPLY_HUMANIZER_SAFE_MODE: true,
 }) }));
 vi.mock('../../../src/shared/logger.js', () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('../../../src/db/sqlite.js', () => ({ getDb: () => ({ prepare: () => ({ get: () => undefined, all: () => [] }) }) }));

@@ -11,6 +11,7 @@ vi.mock('../../../src/shared/logger.js', () => ({
 
 import {
   buildLegacySocialActShadow,
+  isSocialActRecordingChat,
   isSocialActShadowChat,
   listSocialActProposals,
   listSocialActOutcomes,
@@ -190,6 +191,70 @@ describe('SocialAct shadow contract', () => {
     expect(isSocialActShadowChat(-100, { enabled: true, chatIds: [-100] })).toBe(true);
     expect(isSocialActShadowChat(-100, { enabled: true, chatIds: [] })).toBe(true);
     expect(isSocialActShadowChat(0, { enabled: true, chatIds: [] })).toBe(false);
+  });
+
+  it('records host routing metadata on a proposal and counts it in replay', () => {
+    const recorded = recordMetaSocialActShadow({
+      chatId: -100,
+      messageId: 31,
+      layer: 'L1',
+      decision: 'proposed',
+      routing: { core: 'deep', reason: 'deep_multi_party' },
+    });
+    expect(recorded?.inserted).toBe(true);
+    const rows = listSocialActProposals({ chatId: -100 });
+    expect(rows[0]).toMatchObject({
+      messageId: 31,
+      routingCore: 'deep',
+      routingReason: 'deep_multi_party',
+    });
+    const raw = db.prepare('SELECT fact_json FROM cognitive_events WHERE type = ?').get('social_act_proposed') as { fact_json: string };
+    expect(JSON.parse(raw.fact_json)).toMatchObject({
+      routing: { core: 'deep', reason: 'deep_multi_party' },
+    });
+    expect(replaySocialActs({ chatId: -100, nowSec: 1_700_000_100 }).routingCounts).toEqual({
+      fast: 0,
+      deep: 1,
+      unclassified: 0,
+    });
+  });
+
+  it('labels an unclassified legacy proposal in routing counts', () => {
+    const input = {
+      chatId: -100,
+      message,
+      judgeResult: { action: 'REPLY' as const, level: 'L1_MICRO' as const, latencyMs: 8 },
+    };
+    expect(recordLegacySocialActShadow(input)?.inserted).toBe(true);
+    expect(listSocialActProposals({ chatId: -100 })[0]).toMatchObject({
+      routingCore: null,
+      routingReason: null,
+    });
+    expect(replaySocialActs({ chatId: -100, nowSec: 1_700_000_100 }).routingCounts).toEqual({
+      fast: 0,
+      deep: 0,
+      unclassified: 1,
+    });
+  });
+
+  it('gates outcome recording on either dual-core or shadow flag with its own graylist', () => {
+    expect(isSocialActRecordingChat(-100, {})).toBe(false);
+    expect(isSocialActRecordingChat(-100, {
+      dualCoreEnabled: true,
+      dualCoreChatIds: [-200],
+      shadowEnabled: false,
+    })).toBe(false);
+    expect(isSocialActRecordingChat(-100, {
+      dualCoreEnabled: true,
+      dualCoreChatIds: [-200],
+      shadowEnabled: true,
+      shadowChatIds: [-100],
+    })).toBe(true);
+    expect(isSocialActRecordingChat(-100, {
+      dualCoreEnabled: true,
+      dualCoreChatIds: [],
+    })).toBe(true);
+    expect(isSocialActRecordingChat(0, { dualCoreEnabled: true, dualCoreChatIds: [] })).toBe(false);
   });
 
   it('rejects invalid message and judge inputs without a write', () => {

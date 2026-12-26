@@ -22,6 +22,7 @@
 
 import { callWithFallback } from '../ai/fallback.js';
 import { logger } from '../shared/logger.js';
+import { logTextMeta } from '../shared/log-text.js';
 import { appendCognitiveEvent } from './../agent/cognitive-events.js';
 import { renderFrame, type Frame } from './frame.js';
 import type { FormattedMessage } from '../shared/types.js';
@@ -206,7 +207,7 @@ export async function decideShadow(
           ? 'shadow_truncated'
           : 'shadow_unparsed';
       // The snippet is bounded and goes to debug logs only, never the ledger.
-      logger.debug({ rawLen: raw.length, head: raw.slice(0, 120) }, `shadow decision ${reason}`);
+      logger.debug({ ...logTextMeta(raw, 120) }, `shadow decision ${reason}`);
       return { verdict: 'silent', why: reason, latencyMs: Date.now() - started, failed: true };
     }
     return {

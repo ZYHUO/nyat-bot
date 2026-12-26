@@ -1,21 +1,51 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DispatchTask } from '../../../src/meta/types.js';
+const socialEnv = vi.hoisted(() => ({
+  SOCIAL_ACT_SHADOW_ENABLED: false,
+  SOCIAL_ACT_SHADOW_CHAT_IDS: [] as number[],
+  SOCIAL_DUAL_CORE_ENABLED: false,
+  SOCIAL_DUAL_CORE_CHAT_IDS: [] as number[],
+}));
+vi.mock('../../../src/env.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../../src/env.js')>();
+  return { ...actual, env: () => ({ ...actual.env(), META_PENDING_INTENT_ENABLED: false, ...socialEnv }) };
+});
+const socialActMocks = vi.hoisted(() => ({
+  recordMetaSocialActShadow: vi.fn(),
+  recordLegacySocialActOutcome: vi.fn(),
+}));
+vi.mock('../../../src/agent/social-act.js', () => socialActMocks);
+const socialRouterMocks = vi.hoisted(() => ({
+  recordMetaDeepCoreSocialAct: vi.fn(),
+}));
+vi.mock('../../../src/agent/social-act-router.js', () => socialRouterMocks);
 const waitState = vi.hoisted(() => vi.fn());
 vi.mock('../../../src/pipeline/timing/chat-runtime.js', () => ({ getChatState: waitState }));
 vi.mock('../../../src/shared/privacy-scope.js', () => ({ resolveConversationScope: () => ({
   chatId: -100, platform: 'telegram', accountId: '123', conversationKind: 'group',
 }) }));
 
-const assignment = vi.hoisted(() => ({ bind: vi.fn(async (_task: DispatchTask, _trigger?: number, _id?: string): Promise<void> => undefined) }));
+const assignment = vi.hoisted(() => ({ bind: vi.fn<(task: DispatchTask, trigger?: number, id?: string) => Promise<void>>() }));
 vi.mock('../../../src/meta/qq-assignment-binding.js', () => ({ bindQQParticipationTask: assignment.bind }));
 
-const { state, recordMetaDispatchObservation, recordMissionProposal, recordAffectEpisode, recordActionCircuitProposal, dispatchCodeActTaskViaAgency, enqueueCodeActJob, isCodeActBusy, tryClaimQuote, tryMarkCodeActActive, allQuotesAnswered } = vi.hoisted(() => ({
+vi.mock('../../../src/bot/sender/text-rights.js', () => {
+  const denied = new Set<number>();
+  return {
+    noteTelegramTextRejection: async (chatId: number) => { denied.add(chatId); },
+    clearTelegramTextDenial: async (chatId: number) => { denied.delete(chatId); },
+    telegramTextDenied: (chatId: number) => denied.has(chatId),
+    isTelegramTextDenied: async (chatId: number) => denied.has(chatId),
+  };
+});
+
+
+const { state, enqueueAgencyShadowObservation, recordMissionProposal, recordAffectEpisode, recordActionCircuitProposal, dispatchCodeActTaskViaAgency, enqueueCodeActJob, isCodeActBusy, tryClaimQuote, tryMarkCodeActActive, allQuotesAnswered } = vi.hoisted(() => ({
   state: {
     listTasks: vi.fn(),
     putTask: vi.fn(),
     getTask: vi.fn(),
   },
-  recordMetaDispatchObservation: vi.fn(),
+  enqueueAgencyShadowObservation: vi.fn(),
   recordMissionProposal: vi.fn(),
   recordAffectEpisode: vi.fn(),
   recordActionCircuitProposal: vi.fn(),
@@ -32,7 +62,7 @@ vi.mock('../../../src/meta/flags.js', () => ({ isMetaSubagentChat: () => true })
 vi.mock('../../../src/shared/logger.js', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
-vi.mock('../../../src/agent/agency-meta-observation.js', () => ({ recordMetaDispatchObservation }));
+vi.mock('../../../src/agent/agency-shadow-outbox.js', () => ({ enqueueAgencyShadowObservation }));
 vi.mock('../../../src/agent/agency-codeact-dispatch.js', () => ({ dispatchCodeActTaskViaAgency }));
 vi.mock('../../../src/subagent/task-store.js', () => ({
   isCodeActBusy,
@@ -43,7 +73,7 @@ vi.mock('../../../src/subagent/task-store.js', () => ({
   persistCodeActTask: vi.fn(async () => undefined),
 }));
 vi.mock('../../../src/meta/answered.js', () => ({ allQuotesAnswered }));
-vi.mock('../../../src/meta/heart-refractory.js', () => ({ shouldSuppressMetaHeartDispatch: vi.fn(async () => false) }));
+vi.mock('../../../src/meta/passive-refractory.js', () => ({ shouldSuppressMetaPassiveDispatch: vi.fn(async () => false) }));
 vi.mock('../../../src/agent/nyatos-state.js', () => ({ recordMissionProposal, recordAffectEpisode }));
 vi.mock('../../../src/agent/action-circuits.js', () => ({ recordActionCircuitProposal }));
 vi.mock('../../../src/shared/message-text.js', () => ({
@@ -61,8 +91,8 @@ beforeEach(() => {
   state.listTasks.mockReturnValue([]);
   state.putTask.mockReset();
   state.getTask.mockReset();
-  recordMetaDispatchObservation.mockReset();
-  recordMetaDispatchObservation.mockResolvedValue({ ok: true });
+  enqueueAgencyShadowObservation.mockReset();
+  enqueueAgencyShadowObservation.mockResolvedValue({ ok: true });
   recordMissionProposal.mockReset();
   recordMissionProposal.mockReturnValue({ inserted: true, eventId: 'mission-event-1' });
   recordAffectEpisode.mockReset();
@@ -81,9 +111,33 @@ beforeEach(() => {
   tryMarkCodeActActive.mockResolvedValue(true);
   allQuotesAnswered.mockReset();
   allQuotesAnswered.mockResolvedValue(false);
+  socialEnv.SOCIAL_ACT_SHADOW_ENABLED = false;
+  socialEnv.SOCIAL_ACT_SHADOW_CHAT_IDS = [];
+  socialEnv.SOCIAL_DUAL_CORE_ENABLED = false;
+  socialEnv.SOCIAL_DUAL_CORE_CHAT_IDS = [];
+  socialActMocks.recordMetaSocialActShadow.mockReset().mockReturnValue({ inserted: true });
+  socialActMocks.recordLegacySocialActOutcome.mockReset();
+  socialRouterMocks.recordMetaDeepCoreSocialAct.mockReset().mockReturnValue({ inserted: true, eventId: 'sa-1' });
 });
 
 describe('Meta dispatch observation wiring', () => {
+  it('skips known text denial before taking a claim or enqueueing either transport', async () => {
+    const { noteTelegramTextRejection, clearTelegramTextDenial } = await import('../../../src/bot/sender/text-rights.js');
+    const api = buildMetaApiContext({ scopeChatId: -100, chatLayer: new Map([[-100, 'L0']]), dispatchedChatIds: new Set() });
+    const { taskToGroup } = api.dispatch as { taskToGroup: (id: number, args: Record<string, unknown>) => Promise<{ taskId: string }> };
+    const input = { contentDirection: 'reply', quotes: [101] };
+    await noteTelegramTextRejection(-100, new Error('400 Bad Request: not enough rights to send text messages to the chat'));
+    try {
+      expect(await taskToGroup(-100, input)).toEqual({ taskId: 'skipped_text_denied' });
+      expect(tryClaimQuote).not.toHaveBeenCalled();
+      expect(tryMarkCodeActActive).not.toHaveBeenCalled();
+      expect(dispatchCodeActTaskViaAgency).not.toHaveBeenCalled();
+      expect(enqueueCodeActJob).not.toHaveBeenCalled();
+    } finally { await clearTelegramTextDenial(-100); }
+    await taskToGroup(-100, input);
+    expect(enqueueCodeActJob).toHaveBeenCalledOnce();
+  });
+
   it('copies only the host WAIT fence for the actual selected quote/topic', async () => {
     const waitRecovery = { generation: 'current', chatId: -100, threadId: 7, accountId: '123', platform: 'telegram' as const };
     const api = buildMetaApiContext({ scopeChatId: -100, chatLayer: new Map([[-100, 'L0']]),
@@ -165,9 +219,17 @@ describe('Meta dispatch observation wiring', () => {
     const cognition = context.cognition as Record<string, (input: Record<string, unknown>) => Promise<unknown>>;
 
     await expect(cognition.proposeAffect({
-      kind: 'mixed', intensity: 0.7, valence: -0.1, arousal: 0.5,
-      state: '想把这件事说出来但还没整理好',
+      kind: 'disappointment', secondaryKind: 'hurt', intensity: 0.7, valence: -0.4, arousal: 0.5,
+      state: '以为对方会上心，结果被敷衍了，有点委屈但还想靠近',
+      expressionState: '语气轻一点，不装没事，也不连环追问',
     })).resolves.toMatchObject({ proposalId: 'affect-event-1', status: 'candidate' });
+    expect(recordAffectEpisode).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'disappointment',
+      secondaryKind: 'hurt',
+      state: '以为对方会上心，结果被敷衍了，有点委屈但还想靠近',
+      expressionState: '语气轻一点，不装没事，也不连环追问',
+      expiresAt: expect.any(Number),
+    }), expect.any(Object));
     await expect(cognition.proposeCircuit({
       name: 'question-follow-up',
       trigger: 'a question remains unresolved',
@@ -203,7 +265,7 @@ describe('Meta dispatch observation wiring', () => {
       targetUserId: 42,
       cognitiveAnchorEventId: 'cognitive-event-1',
     });
-    expect(recordMetaDispatchObservation).toHaveBeenCalledWith(expect.objectContaining({
+    expect(enqueueAgencyShadowObservation).toHaveBeenCalledWith(expect.objectContaining({
       chatId: -100,
       layer: 'L0',
       quoteMessageIds: [101],
@@ -222,10 +284,160 @@ describe('Meta dispatch observation wiring', () => {
 
     await expect(dispatch(-100, { contentDirection: '背景观察' })).resolves.toEqual({ taskId: 'blocked_l2' });
     expect(enqueueCodeActJob).not.toHaveBeenCalled();
-    expect(recordMetaDispatchObservation).toHaveBeenCalledWith(expect.objectContaining({
+    expect(enqueueAgencyShadowObservation).toHaveBeenCalledWith(expect.objectContaining({
       quoteMessageIds: [202],
       decision: 'blocked',
       decisionReason: 'l2_interrupt_required',
     }));
+  });
+});
+
+describe('Meta Deep Core SocialAct wiring (capability 3)', () => {
+  it('records one deep-core proposal with host-owned routing when dual-core is on', async () => {
+    socialEnv.SOCIAL_DUAL_CORE_ENABLED = true;
+    const context = buildMetaApiContext({
+      chatLayer: new Map([[-100, 'L0']]),
+      defaultCognitiveAnchorEventIds: new Map([[-100, 'cognitive-event-1']]),
+    });
+    const dispatch = (context.dispatch as { taskToGroup: (chatId: number, args: Record<string, unknown>) => Promise<{ taskId: string }> }).taskToGroup;
+
+    await dispatch(-100, {
+      contentDirection: '处理这个任务',
+      quotes: [101],
+      targetUserId: 42,
+      interrupt: true,
+    });
+
+    await vi.waitFor(() => expect(socialRouterMocks.recordMetaDeepCoreSocialAct).toHaveBeenCalledOnce());
+    expect(socialRouterMocks.recordMetaDeepCoreSocialAct).toHaveBeenCalledWith(expect.objectContaining({
+      chatId: -100,
+      messageId: 101,
+      layer: 'L0',
+      decision: 'proposed',
+      contentDirection: '处理这个任务',
+      targetUserId: 42,
+      interrupt: true,
+      cognitiveAnchorEventId: 'cognitive-event-1',
+      routingReason: 'meta_proposed',
+      userId: 42,
+    }));
+    expect(socialActMocks.recordMetaSocialActShadow).not.toHaveBeenCalled();
+    expect(socialActMocks.recordLegacySocialActOutcome).not.toHaveBeenCalled();
+  });
+
+  it('writes a terminal blocked outcome for an L2 refusal', async () => {
+    socialEnv.SOCIAL_DUAL_CORE_ENABLED = true;
+    const context = buildMetaApiContext({
+      chatLayer: new Map([[-100, 'L2']]),
+      defaultQuotes: new Map([[-100, 202]]),
+    });
+    const dispatch = (context.dispatch as { taskToGroup: (chatId: number, args: Record<string, unknown>) => Promise<{ taskId: string }> }).taskToGroup;
+
+    await expect(dispatch(-100, { contentDirection: '背景观察' })).resolves.toEqual({ taskId: 'blocked_l2' });
+
+    await vi.waitFor(() => expect(socialActMocks.recordLegacySocialActOutcome).toHaveBeenCalledOnce());
+    expect(socialRouterMocks.recordMetaDeepCoreSocialAct).toHaveBeenCalledWith(expect.objectContaining({
+      chatId: -100,
+      messageId: 202,
+      layer: 'L2',
+      decision: 'blocked',
+      decisionReason: 'l2_interrupt_required',
+      contentDirection: '背景观察',
+      routingReason: 'l2_interrupt_required',
+    }));
+    expect(socialActMocks.recordMetaSocialActShadow).not.toHaveBeenCalled();
+    expect(socialActMocks.recordLegacySocialActOutcome).toHaveBeenCalledWith(expect.objectContaining({
+      chatId: -100,
+      messageId: 202,
+      status: 'blocked',
+      reason: 'l2_interrupt_required',
+      targetMessageIds: [202],
+    }));
+  });
+
+  it('writes a silent outcome when the chat is busy', async () => {
+    socialEnv.SOCIAL_DUAL_CORE_ENABLED = true;
+    isCodeActBusy.mockResolvedValue(true);
+    const context = buildMetaApiContext({
+      chatLayer: new Map([[-100, 'L0']]),
+      defaultQuotes: new Map([[-100, 303]]),
+    });
+    const dispatch = (context.dispatch as { taskToGroup: (chatId: number, args: Record<string, unknown>) => Promise<{ taskId: string }> }).taskToGroup;
+
+    await expect(dispatch(-100, { contentDirection: '在吗' })).resolves.toEqual({ taskId: 'skipped_busy' });
+
+    await vi.waitFor(() => expect(socialActMocks.recordLegacySocialActOutcome).toHaveBeenCalledOnce());
+    expect(socialRouterMocks.recordMetaDeepCoreSocialAct).toHaveBeenCalledWith(expect.objectContaining({
+      chatId: -100,
+      messageId: 303,
+      layer: 'L0',
+      decision: 'skipped',
+      decisionReason: 'codeact_busy',
+      contentDirection: '在吗',
+      routingReason: 'codeact_busy',
+    }));
+    expect(socialActMocks.recordLegacySocialActOutcome).toHaveBeenCalledWith(expect.objectContaining({
+      chatId: -100,
+      messageId: 303,
+      status: 'silent',
+      reason: 'codeact_busy',
+      targetMessageIds: [303],
+    }));
+  });
+
+  it('does not double-record the legacy shadow branch when dual-core is active', async () => {
+    socialEnv.SOCIAL_DUAL_CORE_ENABLED = true;
+    socialEnv.SOCIAL_ACT_SHADOW_ENABLED = true;
+    const context = buildMetaApiContext({
+      chatLayer: new Map([[-100, 'L0']]),
+      defaultQuotes: new Map([[-100, 404]]),
+    });
+    const dispatch = (context.dispatch as { taskToGroup: (chatId: number, args: Record<string, unknown>) => Promise<{ taskId: string }> }).taskToGroup;
+
+    await dispatch(-100, { contentDirection: '处理这个任务' });
+
+    await vi.waitFor(() => expect(socialRouterMocks.recordMetaDeepCoreSocialAct).toHaveBeenCalledOnce());
+    expect(socialRouterMocks.recordMetaDeepCoreSocialAct).toHaveBeenCalledWith(expect.objectContaining({
+      messageId: 404,
+      decision: 'proposed',
+      routingReason: 'meta_proposed',
+    }));
+    expect(socialActMocks.recordMetaSocialActShadow).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the shadow-only branch when dual-core is OFF', async () => {
+    socialEnv.SOCIAL_DUAL_CORE_ENABLED = false;
+    socialEnv.SOCIAL_ACT_SHADOW_ENABLED = true;
+    const context = buildMetaApiContext({
+      chatLayer: new Map([[-100, 'L0']]),
+      defaultQuotes: new Map([[-100, 606]]),
+    });
+    const dispatch = (context.dispatch as { taskToGroup: (chatId: number, args: Record<string, unknown>) => Promise<{ taskId: string }> }).taskToGroup;
+
+    await dispatch(-100, { contentDirection: '处理这个任务' });
+
+    await vi.waitFor(() => expect(socialActMocks.recordMetaSocialActShadow).toHaveBeenCalledOnce());
+    expect(socialActMocks.recordMetaSocialActShadow).toHaveBeenCalledWith(expect.objectContaining({
+      chatId: -100,
+      messageId: 606,
+      decision: 'proposed',
+    }));
+    expect(socialRouterMocks.recordMetaDeepCoreSocialAct).not.toHaveBeenCalled();
+    expect(socialActMocks.recordLegacySocialActOutcome).not.toHaveBeenCalled();
+  });
+
+  it('writes no SocialAct rows when both flags are OFF', async () => {
+    const context = buildMetaApiContext({
+      chatLayer: new Map([[-100, 'L0']]),
+      defaultQuotes: new Map([[-100, 505]]),
+    });
+    const dispatch = (context.dispatch as { taskToGroup: (chatId: number, args: Record<string, unknown>) => Promise<{ taskId: string }> }).taskToGroup;
+
+    await dispatch(-100, { contentDirection: '处理这个任务' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(socialRouterMocks.recordMetaDeepCoreSocialAct).not.toHaveBeenCalled();
+    expect(socialActMocks.recordMetaSocialActShadow).not.toHaveBeenCalled();
+    expect(socialActMocks.recordLegacySocialActOutcome).not.toHaveBeenCalled();
   });
 });

@@ -18,11 +18,9 @@ import { booleanFromEnv } from './_shared.js';
 
 export const memorySection = {
   // ── Proactive Engagement (Stage B) ──
-  JUDGE_PROACTIVE_ENABLED: booleanFromEnv.default(false),
-  // H1.1 floor/addressee 三档（默认 OFF，OFF = 老路零变化）。
-  // 开后：ambient/not_me 先记 floor_decisions 再按规则短路，to_me 才进 judge。
-  FLOOR_ENABLED: booleanFromEnv.default(false),
-  // （JUDGE_PROACTIVE_RATE / MIN_INTERVAL_SEC / MIN_RECENT_MSGS 2026-09-21 删除：全仓库（src/scripts/packages/tests，含 .sh）无一处读取。judge 的随机主动插话机制已删除（rules.test.ts 自己的注释写着"全部删除"）；JUDGE_PROACTIVE_ENABLED 仍在用，但它只门控 lastBotReplyAt/recentHumanMsgCount 的预计算，与这三个参数无关）
+  // （JUDGE_PROACTIVE_ENABLED 2026-12-25 退役：唯一读者是已删除的旧 judge.ts。
+  //   JUDGE_PROACTIVE_RATE / MIN_INTERVAL_SEC / MIN_RECENT_MSGS 更早已删除；
+  //   主动插话由 Meta 主动路径与 cron 独立决定。）
 
   // （原 PROACTIVE_SCAN_* / PROACTIVE_PRESSURE_* / SCHEDULE_LLM_WAKE 三个旗标
   //   2026-09-21 删除：全仓库无一处读取，.env 里却开着。前者对应的独立 scan cron
@@ -120,8 +118,6 @@ export const memorySection = {
   // 话题生命周期注册表(借鉴 CGM Topic Registry):cron 抽取各群当前话题 + 注入「当前话题」。默认关。
   TOPIC_REGISTRY_ENABLED: booleanFromEnv.default(false),
   TOPIC_SCAN_INTERVAL_MIN: z.coerce.number().int().positive().default(8),
-  // 优化:direct 模式只取最近 N 条(原 50)——砍掉不可缓存的上下文体积,降 token/延迟。
-  REPLY_DIRECT_RECENT_WINDOW: z.coerce.number().int().positive().default(30),
   // 优化:缓存预热——定时拿静态 system 前缀 ping 回复模型,保持 DeepSeek 前缀缓存热(默认关)。
   CACHE_WARMUP_ENABLED: booleanFromEnv.default(false),
   CACHE_WARMUP_INTERVAL_MIN: z.coerce.number().int().positive().default(4),

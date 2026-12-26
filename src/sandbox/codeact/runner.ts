@@ -6,6 +6,7 @@ import type { CodeActProfile } from './profile.js';
 import { codeActSeccompFilter } from './seccomp.js';
 import { packCodeActValue, unpackCodeActValue, validCapabilityName } from './capabilities.js';
 import type { CodeActCapabilities, WireValue } from './capabilities.js';
+import { observeHistogram } from '../../metrics/registry.js';
 
 export interface CodeActRunOptions {
   timeoutMs: number;
@@ -13,9 +14,14 @@ export interface CodeActRunOptions {
   onTimeout?: () => void;
 }
 export interface CodeActRunResult { value: unknown; logs: string[] }
-let running = false;
+// S02：有界 CodeAct guest 池。默认关闭时池大小恒为 1（与旧单 guest FIFO 完全一致）；
+// 开启后允许最多 CODEACT_GUEST_POOL_SIZE 个隔离 guest 并发，每个 guest 仍是独立
+// bwrap/PID namespace 进程，teardown 未确认时整个池 fail-closed。
+let activeGuests = 0;
+let unconfirmedTeardowns = 0;
 let isolationBlocked = false;
-const MAX_WAITING_RUNS = 16;
+const DEFAULT_MAX_WAITING_RUNS = 16;
+const MAX_POOL_SIZE = 8;
 const TEARDOWN_CONFIRMATION_MS = 1000;
 interface WaitingRun {
   deadline: number;
@@ -42,30 +48,64 @@ function clearWaitingTimers(waiter: WaitingRun): void {
   clearInterval(waiter.cancellation);
 }
 
-/** One guest per process, shared by Meta and every CodeAct worker. */
-function releaseSlot(): void {
-  for (let next = waitingRuns.shift(); next; next = waitingRuns.shift()) {
+function configuredPoolSize(): number {
+  const config = env() as Partial<ReturnType<typeof env>>;
+  if (!config.CODEACT_GUEST_POOL_ENABLED) return 1;
+  const configured = config.CODEACT_GUEST_POOL_SIZE;
+  return Math.min(MAX_POOL_SIZE, Math.max(1, typeof configured === 'number' ? configured : 2));
+}
+
+function configuredMaxWaiting(): number {
+  const config = env() as Partial<ReturnType<typeof env>>;
+  if (!config.CODEACT_GUEST_POOL_ENABLED) return DEFAULT_MAX_WAITING_RUNS;
+  const configured = config.CODEACT_GUEST_POOL_MAX_WAITING;
+  return Math.max(0, typeof configured === 'number' ? configured : DEFAULT_MAX_WAITING_RUNS);
+}
+
+function teardownBlockedError(): Error {
+  return new Error('codeact_isolation_teardown_unconfirmed');
+}
+
+function makeRelease(): () => void {
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeGuests = Math.max(0, activeGuests - 1);
+    pumpWaiting();
+  };
+}
+
+/** Assign free slots to FIFO waiters; fails closed while any teardown is unconfirmed. */
+function pumpWaiting(): void {
+  while (waitingRuns.length > 0) {
+    if (isolationBlocked) {
+      const blocked = waitingRuns.shift()!;
+      clearWaitingTimers(blocked);
+      blocked.reject(teardownBlockedError());
+      continue;
+    }
+    if (activeGuests >= configuredPoolSize()) return;
+    const next = waitingRuns.shift()!;
     clearWaitingTimers(next);
-    if (isolationBlocked) { next.reject(new Error('codeact_isolation_teardown_unconfirmed')); continue; }
     const error = cancellationError(next.options)
       ?? (Date.now() >= next.deadline ? timeoutError(next.options) : undefined);
     if (error) { next.reject(error); continue; }
-    next.resolve(releaseSlot);
-    return;
+    activeGuests++;
+    next.resolve(makeRelease());
   }
-  running = false;
 }
 
 function acquireSlot(deadline: number, options: CodeActRunOptions): Promise<() => void> {
-  if (isolationBlocked) return Promise.reject(new Error('codeact_isolation_teardown_unconfirmed'));
+  if (isolationBlocked) return Promise.reject(teardownBlockedError());
   const error = cancellationError(options);
   if (error) return Promise.reject(error);
   if (Date.now() >= deadline) return Promise.reject(timeoutError(options));
-  if (!running) {
-    running = true;
-    return Promise.resolve(releaseSlot);
+  if (activeGuests < configuredPoolSize()) {
+    activeGuests++;
+    return Promise.resolve(makeRelease());
   }
-  if (waitingRuns.length >= MAX_WAITING_RUNS) return Promise.reject(new Error('codeact_isolation_queue_full'));
+  if (waitingRuns.length >= configuredMaxWaiting()) return Promise.reject(new Error('codeact_isolation_queue_full'));
   return new Promise((resolve, reject) => {
     const remove = (failure: Error): void => {
       const index = waitingRuns.indexOf(waiter);
@@ -151,13 +191,20 @@ export async function runCodeActSandbox(
   // Waiting, validation and execution share one total budget. Queueing must not
   // turn a 30-second request into an unbounded wait followed by another 30 seconds.
   const deadline = Date.now() + Math.min(options.timeoutMs, 30_000);
+  const queuedAt = Date.now();
   const release = await acquireSlot(deadline, options);
+  observeHistogram('sandbox_slot_wait_ms', {}, Math.max(0, Date.now() - queuedAt));
   try {
     await validateWithinDeadline(profile, deadline, options);
     const error = cancellationError(options)
       ?? (Date.now() >= deadline ? timeoutError(options) : undefined);
     if (error) throw error;
-    return await launch(profile, code, capabilities, { ...options, timeoutMs: deadline - Date.now() });
+    const guestStartedAt = Date.now();
+    try {
+      return await launch(profile, code, capabilities, { ...options, timeoutMs: deadline - Date.now() });
+    } finally {
+      observeHistogram('sandbox_guest_busy_seconds', {}, Math.max(0, (Date.now() - guestStartedAt) / 1000));
+    }
   } finally { release(); }
 }
 
@@ -173,6 +220,7 @@ function launch(profile: CodeActProfile, code: string, capabilities: CodeActCapa
     let completionError: Error | undefined;
     let completionResult: CodeActRunResult | undefined;
     let teardownTimer: ReturnType<typeof setTimeout> | undefined;
+    let teardownUnconfirmed = false;
     let ready = false;
     let buffer = '';
     let stderr = '';
@@ -208,8 +256,10 @@ function launch(profile: CodeActProfile, code: string, capabilities: CodeActCapa
       // guest until close confirms namespace teardown and inherited stdio closure.
       if (closed || !child.pid) settle();
       else teardownTimer = setTimeout(() => {
-        isolationBlocked = true; // Fail closed until this bot process restarts.
-        completionError = new Error('codeact_isolation_teardown_unconfirmed');
+        teardownUnconfirmed = true;
+        unconfirmedTeardowns++;
+        isolationBlocked = true; // Fail closed until close confirms namespace teardown.
+        completionError = teardownBlockedError();
         settle();
       }, TEARDOWN_CONFIRMATION_MS);
     }
@@ -232,7 +282,14 @@ function launch(profile: CodeActProfile, code: string, capabilities: CodeActCapa
     child.on('close', (exitCode, signal) => {
       closed = true;
       if (!finished) finish(new Error(`codeact_isolation_exit: ${exitCode ?? signal}; ${stderr.slice(0, 2000)}`));
-      else settle();
+      else {
+        if (teardownUnconfirmed) {
+          teardownUnconfirmed = false;
+          unconfirmedTeardowns = Math.max(0, unconfirmedTeardowns - 1);
+          isolationBlocked = unconfirmedTeardowns > 0;
+        }
+        settle();
+      }
     });
     child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', (chunk: string) => {

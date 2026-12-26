@@ -8,6 +8,11 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+const loggerMock = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }));
+vi.mock('../../../src/shared/logger.js', () => ({ logger: loggerMock }));
+const sweepMock = vi.hoisted(() => vi.fn(async () => ({ cleared: [], checked: 0 })));
+vi.mock('../../../src/cron/restart-hygiene.js', () => ({ sweepStaleAgentTasks: sweepMock, reportProcessLifetime: vi.fn() }));
+
 const diaryMocks = vi.hoisted(() => ({ sources: vi.fn(() => [-100, -200]),
   write: vi.fn(async (_opts: unknown) => ({ wrote: true })) }));
 vi.mock('../../../src/admin/business-config.js', () => ({ scheduledJournalSources: diaryMocks.sources }));
@@ -91,6 +96,9 @@ describe('CronScheduler(tick 心跳版)', () => {
     for (const key of Object.keys(envOverrides)) delete envOverrides[key];
     envOverrides['CRON_ENABLED'] = true;
     stopCronJobs();
+    loggerMock.warn.mockClear();
+    sweepMock.mockReset();
+    sweepMock.mockResolvedValue({ cleared: [], checked: 0 });
   });
 
   afterEach(() => {
@@ -166,6 +174,13 @@ describe('CronScheduler(tick 心跳版)', () => {
     expect(byName.get('user-profile-sync')?.everySec).toBe(3600);
     // unified-tick — 5 分钟间隔,只是注册表里的普通任务
     expect(byName.get('unified-tick')?.everySec).toBe(5 * 60);
+    // SQLite WAL checkpoint — explicit opt-in, default five minutes
+    envOverrides['SQLITE_WAL_CHECKPOINT_ENABLED'] = true;
+    envOverrides['SQLITE_WAL_CHECKPOINT_INTERVAL_SEC'] = 300;
+    stopCronJobs();
+    startCronJobs();
+    const maintained = new Map(getTickRegistry().map((task) => [task.name, task]));
+    expect(maintained.get('sqlite-wal-checkpoint')?.everySec).toBe(300);
   });
 
   it('should not start jobs when CRON_ENABLED is false', () => {
@@ -175,5 +190,12 @@ describe('CronScheduler(tick 心跳版)', () => {
 
     expect(getTickRegistry().length).toBe(0);
     envOverrides['CRON_ENABLED'] = true;
+  });
+
+  it('surfaces startup stale-agent sweep failures instead of swallowing them', async () => {
+    sweepMock.mockRejectedValueOnce(new Error('redis down'));
+    startCronJobs();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(loggerMock.warn).toHaveBeenCalledWith({ err: expect.any(Error) }, 'Startup stale agent sweep failed');
   });
 });

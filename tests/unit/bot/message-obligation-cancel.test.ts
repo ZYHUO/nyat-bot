@@ -63,7 +63,7 @@ vi.mock('../../../src/queue/turn-scheduler.js', () => ({ scheduleTurn: (...args:
 vi.mock('../../../src/env.js', () => ({ env: () => ({ BOT_USERNAME: 'xxb_bot', BOT_NICKNAMES: ['xxb'] }) }));
 vi.mock('../../../src/bot/bot.js', () => ({
   getBotUid: () => 9,
-  getBotIdentity: () => ({ uid: 9, username: 'hunhebi_bot', displayName: '啾咪囝', nicknames: ['啾咪囝', '啾咪'] }),
+  getBotIdentity: () => ({ uid: 9, username: 'example_nyat_bot', displayName: '啾咪囝', nicknames: ['啾咪囝', '啾咪'] }),
 }));
 vi.mock('../../../src/pipeline/formatter.js', () => ({ formatMessage: (...args: unknown[]) => formatMessageMock(...args) }));
 vi.mock('../../../src/pipeline/turn/obligation-detect.js', () => ({

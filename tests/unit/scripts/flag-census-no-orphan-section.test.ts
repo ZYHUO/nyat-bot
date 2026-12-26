@@ -1,6 +1,8 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { testPythonEnv } from '../test-python.js';
+const pythonEnv = testPythonEnv();
 
 /**
  * flag-census 不能再漏段（round 192）。
@@ -17,7 +19,7 @@ import { execFileSync } from 'node:child_process';
 // 缓存扫描只跑一次，各断言共用结果；不再为每个键启动 grep 子进程。
 let censusOut = '';
 beforeAll(() => {
-  censusOut = execFileSync(process.env.NYATBOT_TEST_PYTHON ?? 'python3', ['scripts/flag-census.py'], { encoding: 'utf8' });
+  censusOut = execFileSync(pythonEnv.NYATBOT_TEST_PYTHON ?? 'python3', ['scripts/flag-census.py'], { encoding: 'utf8', env: pythonEnv });
 }, 120_000);
 
 describe('flag-census 不漏段', { timeout: 60000 }, () => {

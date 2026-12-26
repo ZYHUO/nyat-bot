@@ -30,6 +30,7 @@ describe('token-ledger', () => {
     emit('reply', 'stepfun', 500, 100, 0);
     emit('summarize', 'stepfunjudge', 2000, 50, 0);
     const r = getTokenReport();
+    expect(r.timezone).toBe('UTC');
     const step = r.byLabel.find((x) => x.label === 'stepfun')!;
     expect(step.prompt).toBe(1500);
     expect(step.completion).toBe(300);
@@ -40,10 +41,10 @@ describe('token-ledger', () => {
     expect(r.total.total).toBe(1800 + 2050);
   });
 
-  it('error 事件不计 token', () => {
+  it('error 事件保留 provider 已报告的 token', () => {
     emit('reply', 'longcat', 9999, 9999, 0, 'error');
     const r = getTokenReport();
-    expect(r.byLabel.find((x) => x.label === 'longcat')).toBeUndefined();
+    expect(r.byLabel.find((x) => x.label === 'longcat')).toMatchObject({ prompt: 9999, completion: 9999, total: 19998 });
   });
 
   it('counts completed provider usage discarded by caller cancellation', () => {

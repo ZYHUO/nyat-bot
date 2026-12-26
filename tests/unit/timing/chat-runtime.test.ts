@@ -78,25 +78,15 @@ const envValues: Record<string, unknown> = {
   TIMING_GATE_COOLDOWN_SEC: 15,
   TIMING_WAIT_MIN_SEC: 5,
   TIMING_WAIT_MAX_SEC: 120,
-  TURN_WAIT_RESUME_ENABLED: false,
-  TURN_ACTOR_ENABLED: false,
-  TURN_ACTOR_CHAT_IDS: [] as number[],
   NO_ACTION_BACKOFF_START_COUNT: 2,
   NO_ACTION_BACKOFF_CAP_SEC: 300,
 };
 vi.mock('../../../src/env.js', () => ({ env: () => envValues }));
 
-// G5 wait-resume replay collaborators
-const { scheduleTurnMock, appendPendingMock, takeWaitAnchorMock } = vi.hoisted(() => ({
-  scheduleTurnMock: vi.fn(async () => {}),
-  appendPendingMock: vi.fn(async () => ({ count: 1, firstPendingAt: 0 })),
-  takeWaitAnchorMock: vi.fn(async (): Promise<unknown> => null),
+const { resumeMetaWaitAttentionMock } = vi.hoisted(() => ({
+  resumeMetaWaitAttentionMock: vi.fn(async (): Promise<boolean> => true),
 }));
-vi.mock('../../../src/queue/turn-scheduler.js', () => ({ scheduleTurn: scheduleTurnMock }));
-vi.mock('../../../src/pipeline/turn/buffer.js', () => ({
-  appendPending: appendPendingMock,
-  takeWaitAnchor: takeWaitAnchorMock,
-}));
+vi.mock('../../../src/meta/timing-adapter.js', () => ({ resumeMetaWaitAttention: resumeMetaWaitAttentionMock }));
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -114,9 +104,7 @@ describe('chat-runtime state machine', () => {
     store.clear();
     vi.resetModules();
     enqueueWaitResumeMock.mockClear();
-    scheduleTurnMock.mockClear();
-    appendPendingMock.mockClear();
-    takeWaitAnchorMock.mockClear();
+    resumeMetaWaitAttentionMock.mockReset().mockResolvedValue(true);
     envValues['TIMING_GATE_ENABLED'] = true;
     runtime = await import('../../../src/pipeline/timing/chat-runtime.js');
   });
@@ -136,8 +124,8 @@ describe('chat-runtime state machine', () => {
     expect(enqueueWaitResumeMock).not.toHaveBeenCalled();
   });
 
-  it('transitionToStop persists STOP', async () => {
-    await runtime.transitionToStop(-100);
+  it('legacy STOP state remains readable after its writer is retired', async () => {
+    store.set('xxb:timing:state:-100', { state: 'STOP', lastGateAction: 'no_action' });
     const s = await runtime.getChatState(-100);
     expect(s.state).toBe('STOP');
     expect(s.lastGateAction).toBe('no_action');
@@ -177,12 +165,14 @@ describe('chat-runtime state machine', () => {
   });
 
   it('isInGateCooldown after wait/no_action within window', async () => {
-    await runtime.transitionToStop(-100);
+    const ss = await import('../../../src/pipeline/timing/state-store.js');
+    await ss.recordGateNoAction(-100);
     expect(await runtime.isInGateCooldown(-100)).toBe(true);
   });
 
   it('isInGateCooldown false outside window', async () => {
-    await runtime.transitionToStop(-100);
+    const ss = await import('../../../src/pipeline/timing/state-store.js');
+    await ss.recordGateNoAction(-100);
     const k = `xxb:timing:state:${-100}`;
     const h = store.get(k)!;
     h['lastGateAt'] = String(Date.now() - 30_000); // 30s ago, > 15s cooldown
@@ -263,50 +253,33 @@ describe('chat-runtime state machine', () => {
     expect(s.state).toBe('RUNNING');
   });
 
-  it('G5: wait-resume re-injects the stashed anchor and schedules a wait_timeout turn', async () => {
-    envValues['TURN_WAIT_RESUME_ENABLED'] = true;
-    envValues['TURN_ACTOR_ENABLED'] = true;
-    const anchor = { update: {}, chatId: -100, messageId: 42, enqueuedAt: 1, waitReplay: true };
-    takeWaitAnchorMock.mockResolvedValueOnce(anchor);
-
-    await runtime.transitionToWait(-100, 5, 42);
-    const waitResume = queuedWait();
-    const scheduledAt = waitResume.scheduledAt;
-    vi.spyOn(Date, 'now').mockReturnValue(waitResume.waitUntil);
-    await runtime.handleWaitResume({ chatId: -100, waitResume });
-    // 复位必须在断言之前:断言一挂,后置复位不执行,旗标泄漏进下一个用例
-    envValues['TURN_WAIT_RESUME_ENABLED'] = false;
-    envValues['TURN_ACTOR_ENABLED'] = false;
-
-    expect((await runtime.getChatState(-100)).state).toBe('RUNNING');
-    // P2-F:回放条目盖上实际等待秒数 + 开始时刻(写手 [等待结束] 提示 +
-    // actor 对照 activity 判断窗口期有无新消息)
-    expect(appendPendingMock).toHaveBeenCalledWith({
-      ...anchor, waitGeneration: waitResume.waitGeneration, obligationId: undefined, waitSec: 5, waitStartedAt: scheduledAt,
-    });
-    expect(scheduleTurnMock).toHaveBeenCalledWith(-100, {
-      trigger: 'wait_timeout',
-      delayMsOverride: 0,
-      anchorMessageId: 42,
-      obligationId: undefined,
-    });
-  });
-
-  it('G5: legacy path (flag off) only unblocks, no replay', async () => {
+  it('G5: wait-resume delegates the claimed generation to Meta Attention', async () => {
     await runtime.transitionToWait(-100, 5, 42);
     const waitResume = queuedWait();
     vi.spyOn(Date, 'now').mockReturnValue(waitResume.waitUntil);
     await runtime.handleWaitResume({ chatId: -100, waitResume });
 
     expect((await runtime.getChatState(-100)).state).toBe('RUNNING');
-    expect(scheduleTurnMock).not.toHaveBeenCalled();
-    expect(appendPendingMock).not.toHaveBeenCalled();
+    expect(resumeMetaWaitAttentionMock).toHaveBeenCalledWith(-100, {
+      ...waitResume, waitGeneration: waitResume.waitGeneration,
+    });
   });
 
-  it('isChatSuppressed returns true for WAIT and STOP', async () => {
+  it('G5: a claimed wait without a Meta anchor only unblocks', async () => {
+    resumeMetaWaitAttentionMock.mockResolvedValueOnce(false);
+    await runtime.transitionToWait(-100, 5, 42);
+    const waitResume = queuedWait();
+    vi.spyOn(Date, 'now').mockReturnValue(waitResume.waitUntil);
+    await runtime.handleWaitResume({ chatId: -100, waitResume });
+
+    expect((await runtime.getChatState(-100)).state).toBe('RUNNING');
+    expect(resumeMetaWaitAttentionMock).toHaveBeenCalledOnce();
+  });
+
+  it('isChatSuppressed returns true for WAIT and legacy STOP', async () => {
     await runtime.transitionToWait(-100, 30);
     expect(await runtime.isChatSuppressed(-100)).toBe(true);
-    await runtime.transitionToStop(-100);
+    store.get('xxb:timing:state:-100')!['state'] = 'STOP';
     expect(await runtime.isChatSuppressed(-100)).toBe(true);
     await runtime.transitionToRunning(-100);
     expect(await runtime.isChatSuppressed(-100)).toBe(false);
@@ -389,16 +362,10 @@ describe('fenced wait recovery', () => {
     store.clear(); vi.resetModules(); vi.clearAllMocks(); now = start;
     vi.spyOn(Date, 'now').mockImplementation(() => now);
     envValues['TIMING_GATE_ENABLED'] = true;
-    envValues['TURN_WAIT_RESUME_ENABLED'] = true;
-    envValues['TURN_ACTOR_ENABLED'] = true;
     enqueueWaitResumeMock.mockReset().mockResolvedValue('wait-job-id');
     redisMock.eval.mockReset().mockImplementation(timingWaitEval(store));
-    takeWaitAnchorMock.mockReset().mockResolvedValue({ update: {}, chatId: -100, messageId: 42, enqueuedAt: start, waitReplay: true });
+    resumeMetaWaitAttentionMock.mockReset().mockResolvedValue(true);
     runtime = await import('../../../src/pipeline/timing/chat-runtime.js');
-  });
-  afterEach(() => {
-    envValues['TURN_WAIT_RESUME_ENABLED'] = false;
-    envValues['TURN_ACTOR_ENABLED'] = false;
   });
 
   it.each([5000, 6000])('claims raw WAIT at +%i ms despite the expired suppression view', async offset => {
@@ -407,8 +374,7 @@ describe('fenced wait recovery', () => {
     expect((await runtime.getChatState(-100)).state).toBe('RUNNING');
     expect(store.get('xxb:timing:state:-100')?.state).toBe('WAIT');
     await runtime.handleWaitResume({ chatId: -100, waitResume });
-    expect(appendPendingMock).toHaveBeenCalledOnce();
-    expect(scheduleTurnMock).toHaveBeenCalledOnce();
+    expect(resumeMetaWaitAttentionMock).toHaveBeenCalledOnce();
     expect(store.get('xxb:timing:state:-100')).toMatchObject({ state: 'RUNNING', waitGeneration: waitResume.waitGeneration });
   });
 
@@ -416,10 +382,10 @@ describe('fenced wait recovery', () => {
     await runtime.transitionToWait(-100, 5, 42);
     const waitResume = queuedWait(); now += 4999;
     expect(await runtime.handleWaitResume({ chatId: -100, waitResume })).toEqual({ status: 'early', waitUntil: start + 5000 });
-    expect(takeWaitAnchorMock).not.toHaveBeenCalled();
+    expect(resumeMetaWaitAttentionMock).not.toHaveBeenCalled();
     now++;
     await runtime.handleWaitResume({ chatId: -100, waitResume });
-    expect(appendPendingMock).toHaveBeenCalledOnce();
+    expect(resumeMetaWaitAttentionMock).toHaveBeenCalledOnce();
   });
 
   it('two workers and repeated delivery can claim only once', async () => {
@@ -427,8 +393,8 @@ describe('fenced wait recovery', () => {
     const waitResume = queuedWait(); now += 5000;
     await Promise.all([runtime.handleWaitResume({ chatId: -100, waitResume }), runtime.handleWaitResume({ chatId: -100, waitResume })]);
     await runtime.handleWaitResume({ chatId: -100, waitResume });
-    expect(appendPendingMock).toHaveBeenCalledOnce();
-    expect(takeWaitAnchorMock).toHaveBeenCalledWith(-100, waitResume.waitGeneration);
+    expect(resumeMetaWaitAttentionMock).toHaveBeenCalledOnce();
+    expect(resumeMetaWaitAttentionMock).toHaveBeenCalledWith(-100, expect.objectContaining({ waitGeneration: waitResume.waitGeneration }));
   });
 
   it('a new wait with the same anchor and deadline fences the old generation', async () => {
@@ -436,18 +402,18 @@ describe('fenced wait recovery', () => {
     await runtime.transitionToWait(-100, 5, 42); const newer = queuedWait();
     expect(newer.waitGeneration).not.toBe(older.waitGeneration); now += 5000;
     await runtime.handleWaitResume({ chatId: -100, waitResume: older });
-    expect(appendPendingMock).not.toHaveBeenCalled();
+    expect(resumeMetaWaitAttentionMock).not.toHaveBeenCalled();
     await runtime.handleWaitResume({ chatId: -100, waitResume: newer });
-    expect(appendPendingMock).toHaveBeenCalledOnce();
+    expect(resumeMetaWaitAttentionMock).toHaveBeenCalledOnce();
   });
 
   it('a copied generation with the wrong job identity or deadline cannot claim', async () => {
     await runtime.transitionToWait(-100, 5, 42); const waitResume = queuedWait(); now += 5000;
     await runtime.handleWaitResume({ chatId: -100, jobId: 'wrong-job', waitResume });
     await runtime.handleWaitResume({ chatId: -100, waitResume: { ...waitResume, waitUntil: waitResume.waitUntil + 1 } });
-    expect(appendPendingMock).not.toHaveBeenCalled();
+    expect(resumeMetaWaitAttentionMock).not.toHaveBeenCalled();
     await runtime.handleWaitResume({ chatId: -100, jobId: 'wait-job-id', waitResume });
-    expect(appendPendingMock).toHaveBeenCalledOnce();
+    expect(resumeMetaWaitAttentionMock).toHaveBeenCalledOnce();
   });
 
   it('cancels an expired raw wait only within its topic', async () => {
@@ -457,7 +423,7 @@ describe('fenced wait recovery', () => {
     expect(store.get('xxb:timing:state:-100')?.waitGeneration).toBe(waitResume.waitGeneration);
     await runtime.cancelWaitForScope(-100, 19);
     await runtime.handleWaitResume({ chatId: -100, waitResume });
-    expect(appendPendingMock).not.toHaveBeenCalled();
+    expect(resumeMetaWaitAttentionMock).not.toHaveBeenCalled();
   });
 
   it('normalizes General topic and omitted thread to the same cancellation scope', async () => {
@@ -491,7 +457,7 @@ describe('fenced wait recovery', () => {
     await runtime.transitionToWait(-100, 5, 42);
     now += 5000;
     await runtime.handleWaitResume({ chatId: -100, waitResume: queuedWait() });
-    expect(appendPendingMock).not.toHaveBeenCalled();
+    expect(resumeMetaWaitAttentionMock).not.toHaveBeenCalled();
     expect(store.get('xxb:timing:state:-100')).not.toHaveProperty('waitGeneration');
   });
 
@@ -508,19 +474,17 @@ describe('fenced wait recovery', () => {
     await runtime.transitionToWait(-100, 5, 42); const waitResume = queuedWait(); now += 5000;
     redisMock.eval.mockRejectedValueOnce(new Error('synthetic redis unavailable'));
     await expect(runtime.handleWaitResume({ chatId: -100, waitResume })).rejects.toThrow('synthetic redis unavailable');
-    expect(appendPendingMock).not.toHaveBeenCalled();
+    expect(resumeMetaWaitAttentionMock).not.toHaveBeenCalled();
     await runtime.handleWaitResume({ chatId: -100, waitResume });
-    expect(appendPendingMock).toHaveBeenCalledOnce();
+    expect(resumeMetaWaitAttentionMock).toHaveBeenCalledOnce();
   });
 
-  it('new work during anchor retrieval prevents the claimed replay', async () => {
+  it('does not automatically replay when Meta reconsideration fails after claim', async () => {
     await runtime.transitionToWait(-100, 5, 42); const waitResume = queuedWait(); now += 5000;
-    takeWaitAnchorMock.mockImplementationOnce(async () => {
-      await runtime.cancelWaitForScope(-100);
-      return { update: {}, chatId: -100, messageId: 42, enqueuedAt: start, waitReplay: true };
-    });
+    resumeMetaWaitAttentionMock.mockRejectedValueOnce(new Error('synthetic meta failure'));
     await runtime.handleWaitResume({ chatId: -100, waitResume });
-    expect(appendPendingMock).not.toHaveBeenCalled();
+    expect(resumeMetaWaitAttentionMock).toHaveBeenCalledOnce();
+    expect((await runtime.getChatState(-100)).state).toBe('RUNNING');
   });
 
   it('safely concludes only the exact old job without replaying an unversioned anchor', async () => {
@@ -530,6 +494,6 @@ describe('fenced wait recovery', () => {
     expect(store.get('xxb:timing:state:-100')?.state).toBe('WAIT');
     await runtime.handleWaitResume({ chatId: -100, jobId: 'old-job', waitResume });
     expect(store.get('xxb:timing:state:-100')?.state).toBe('RUNNING');
-    expect(takeWaitAnchorMock).not.toHaveBeenCalled();
+    expect(resumeMetaWaitAttentionMock).not.toHaveBeenCalled();
   });
 });

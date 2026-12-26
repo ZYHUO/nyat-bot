@@ -3,8 +3,8 @@ import type { AttentionItem, SubagentCallback } from '../../../src/meta/types.js
 import type { MetaDeferEntry } from '../../../src/meta/defer.js';
 
 const mocks = vi.hoisted(() => ({
-  env: { META_SUBAGENT_ENABLED: true, CODEACT_ISOLATION_ENABLED: true,
-    META_SUBAGENT_CHAT_IDS: [42], META_ACTIVATED_AT_SEC: 1_800_000_000, META_DEFER_ENABLED: true },
+  env: { CODEACT_ISOLATION_ENABLED: true,
+    META_ACTIVATED_AT_SEC: 1_800_000_000, META_DEFER_ENABLED: true },
   callbacks: vi.fn(), defers: vi.fn(), ingest: vi.fn(), session: vi.fn(),
   archive: vi.fn(), warn: vi.fn(),
 }));
@@ -12,6 +12,7 @@ vi.mock('../../../src/env.js', () => ({ env: () => mocks.env }));
 vi.mock('../../../src/db/redis.js', () => ({ getRedis: () => ({ hsetnx: mocks.archive }) }));
 vi.mock('../../../src/shared/logger.js', () => ({ logger: { warn: mocks.warn, info: vi.fn() } }));
 vi.mock('../../../src/meta/global-state.js', () => ({ getGlobalState: () => ({ drainCallbacks: mocks.callbacks,
+  ackCallbacks: vi.fn(async () => {}), requeueCallbacks: vi.fn(async () => {}),
   getTask: (id: string) => ({ id, chatId: 42, createdAt: 1_800_000_000_000, status: 'done', contentDirection: 'synthetic' }),
 }) }));
 vi.mock('../../../src/meta/defer.js', () => ({ drainDueMetaDefers: mocks.defers }));
@@ -40,7 +41,6 @@ const defer = (reason: string, createdAt?: number): MetaDeferEntry => ({
 beforeEach(() => {
   vi.clearAllMocks();
   attention.length = 0;
-  mocks.env.META_SUBAGENT_ENABLED = true;
   mocks.env.META_ACTIVATED_AT_SEC = epoch / 1000;
   mocks.callbacks.mockResolvedValue([]);
   mocks.defers.mockResolvedValue([]);
@@ -90,10 +90,10 @@ describe('Meta replay activation boundaries', () => {
     expect(mocks.session.mock.calls[0]![0]).toHaveLength(1);
   });
 
-  it('rejects fresh callbacks outside the allowed chat scope', async () => {
-    mocks.callbacks.mockResolvedValueOnce([callback('other-chat', epoch, -1001)]);
+  it('rejects fresh callbacks with an invalid chat identity', async () => {
+    mocks.callbacks.mockResolvedValueOnce([callback('invalid-chat', epoch, 0)]);
     await metaTick();
-    expect(JSON.parse(mocks.archive.mock.calls[0]![2]).reason).toBe('chat_outside_scope');
+    expect(JSON.parse(mocks.archive.mock.calls[0]![2]).reason).toBe('invalid_chat');
     expect(mocks.ingest).not.toHaveBeenCalled();
     expect(mocks.session).not.toHaveBeenCalled();
   });
@@ -118,13 +118,5 @@ describe('Meta replay activation boundaries', () => {
     await metaTick();
     expect(JSON.parse(mocks.archive.mock.calls[0]![2]).reason).toBe('invalid_activation_epoch');
     expect(mocks.session).not.toHaveBeenCalled();
-  });
-
-  it('does not drain or ingest anything while Meta is disabled', async () => {
-    mocks.env.META_SUBAGENT_ENABLED = false;
-    await metaTick();
-    expect(mocks.callbacks).not.toHaveBeenCalled();
-    expect(mocks.defers).not.toHaveBeenCalled();
-    expect(mocks.archive).not.toHaveBeenCalled();
   });
 });

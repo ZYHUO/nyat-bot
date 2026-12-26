@@ -3,6 +3,7 @@
 // Splits a single LLM reply into multiple natural chat bubbles
 // ────────────────────────────────────────
 
+import { createHash } from 'node:crypto';
 import { logger } from '../../shared/logger.js';
 import { findMarkdownFenceSpans } from './markdown-fences.js';
 import { findInlineCodeSpans } from './inline-code.js';
@@ -254,31 +255,49 @@ function isCloseQuote(char: string): boolean {
   return QUOTE_PAIRS.some(([, c]) => c === char);
 }
 
-// ─── Random punctuation removal ───
+// ─── Fact-safe humanizer ───
 
 /**
- * Randomly process punctuation to simulate human typing habits.
- * - 90% chance to remove trailing 。(period)
- * - 5% chance to delete ，(comma)
- * - 20% chance to replace ，(comma) with a space
+ * Fact/task-sensitive replies must keep every character that carries meaning:
+ * numbers, prices, versions, links, code, commands, paths, and conditional
+ * qualifiers. Humanizing those risks changing what the bot actually says.
  */
-function randomRemovePunctuation(text: string, periodDropRate = 0.9): string {
-  let result = '';
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i];
-    if (char === '。' && i === text.length - 1) {
-      if (Math.random() < periodDropRate) continue; // 按群习惯去句尾句号
-    } else if (char === '，') {
-      const rand = Math.random();
-      if (rand < 0.05) continue; // 5% delete comma
-      else if (rand < 0.25) {
-        result += ' '; // 20% replace comma with space
-        continue;
-      }
-    }
-    result += char;
-  }
-  return result;
+const FACT_SENSITIVE_PATTERNS: readonly RegExp[] = [
+  /```|`/,
+  /https?:\/\//i,
+  /\d/,
+  /[¥$￥]|\b(?:rmb|cny|usd)\b/i,
+  /\b(?:v?\d+\.\d+\.\d+|\d+\.\d+)\b/i,
+  /\b(?:api|url|json|sql|http|https|tcp|udp|ssh|dns|vpn|token|env|config|cli)\b/i,
+  /(?:[A-Za-z]:\\|\/\/|\.\/|~\/|\/etc\/|\/var\/|\/usr\/)/,
+  /(?:含税|测试环境|生产环境|备份|恢复|删除|覆盖|权限|端口|版本|命令|参数|报错|配置|安装|部署|步骤|价格|优惠|退款|如果|除非|必须|不能|不要|仅|只有|先|再)/,
+];
+
+/** True when destructive humanizing (bracket strip / punctuation drop / meow thinning) must be skipped. */
+export function isFactSensitiveReply(text: string): boolean {
+  return FACT_SENSITIVE_PATTERNS.some(pattern => pattern.test(text));
+}
+
+/** Only drop pure decoration markers; bracket content that may carry facts is kept verbatim. */
+const DECORATIVE_BRACKET = /[（(\[【]\s*(?:小声|笑|大笑|笑死|雾|bushi|doge|狗头|捂脸|逃|跑|摊手|叹气|认真|正经)\s*[）)\]】]/g;
+
+function stripDecorativeBrackets(text: string): string {
+  return text.replace(DECORATIVE_BRACKET, '');
+}
+
+/**
+ * Deterministic punctuation cleanup for pure chit-chat:
+ * - drop a trailing 。 when the group style prefers no period
+ * - never delete or rewrite internal commas (meaning and rhythm stay stable)
+ */
+function humanizePunctuation(text: string, periodDropRate = 0.9): string {
+  if (text.endsWith('。') && periodDropRate >= 0.5) return text.slice(0, -1);
+  return text;
+}
+
+/** Stable audit fingerprint of the raw model text before any humanizing. */
+export function originalAuditHash(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
 // ─── Core splitting ───
@@ -336,14 +355,16 @@ interface Segment extends SourceSpan {
  * - Between alphanumeric characters bridged by spaces
  * - Inside kaomoji (protected before calling)
  *
- * After splitting, segments are probabilistically merged back:
- * - Short text (<12 chars): 80% merge probability (rarely split)
- * - Medium text (12-31 chars): 40% merge probability
- * - Long text (≥32 chars): 30% merge probability
+ * After splitting, segments are deterministically merged back up to a soft
+ * length budget (no randomness, so identical input always yields identical
+ * bubbles). In fact-safe mode, commas/spaces are not split points and sentence
+ * punctuation is attached to the preceding segment so no meaning-bearing
+ * character is dropped.
  */
 function splitIntoSentences(
   text: string,
   protectedSpans?: Array<{ start: number; end: number }>,
+  factSafe = false,
 ): SourceSpan[] {
   const len = text.length;
   if (len === 0) return [];
@@ -405,7 +426,8 @@ function splitIntoSentences(
       const next = i + 1 < len ? text[i + 1]! : '';
       const dotRun = char === '.' && (previous === '.' || next === '.');
       const numericComma = char === ',' && /\d/.test(previous) && /\d/.test(next);
-      canSplit = !(char === '.' && (dotRun || isProtectedDot(text, i)) || numericComma);
+      const factSafeComma = factSafe && (char === '，' || char === ',');
+      canSplit = !(char === '.' && (dotRun || isProtectedDot(text, i)) || numericComma || factSafeComma);
     } else if (SPACE_CHARS.has(char!)) {
       // Only split at spaces if not between alphanumeric characters
       const prevChar = i > 0 ? text[i - 1]! : '';
@@ -414,6 +436,9 @@ function splitIntoSentences(
       if (char === '\n') {
         // Newlines always force a split (outside quotes)
         canSplit = true;
+      } else if (factSafe) {
+        // Spaces inside task/fact text stay inside the same bubble.
+        canSplit = false;
       } else if (prevChar && nextChar) {
         // Don't split "iPhone 15" or "hello world" if both neighbors are alphanumeric
         const prevIsAlphaNum = /[a-zA-Z0-9]/.test(prevChar);
@@ -453,45 +478,47 @@ function splitIntoSentences(
   const filtered = segments.filter((s) => s.content || s.separator);
   if (filtered.length === 0) return [{ content: text, start: 0 }];
 
-  // Probabilistic merging
-  let mergeProbability: number;
-  if (len < 12) mergeProbability = 0.8;
-  else if (len < 32) mergeProbability = 0.4;
-  else mergeProbability = 0.3;
-
+  // Deterministic merging: glue adjacent short pieces up to a soft budget so
+  // bubbles stay chat-sized without any Math.random() flakiness. Paragraph
+  // breaks (newlines) are hard boundaries and are never merged across.
+  const SOFT_MERGE_LIMIT = 12;
   const merged: Segment[] = [];
-  let idx = 0;
-  while (idx < filtered.length) {
-    const seg = filtered[idx]!;
-    const { content, separator } = seg;
-    if (
-      idx + 1 < filtered.length &&
-      content &&
-      separator !== '\n' &&
-      Math.random() < mergeProbability
-    ) {
-      const next = filtered[idx + 1]!;
-      if (next.content) {
-        merged.push({ ...seg, content: content + separator + next.content, separator: next.separator });
-      } else {
-        merged.push({ ...seg, separator: next.separator });
+  for (const seg of filtered) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.content && prev.separator !== '\n') {
+      if (!seg.content) {
+        merged[merged.length - 1] = { ...prev, separator: seg.separator };
+        continue;
       }
-      idx += 2;
-    } else {
-      merged.push(seg);
-      idx += 1;
+      const combined = prev.content + prev.separator + seg.content;
+      if (combined.length <= SOFT_MERGE_LIMIT) {
+        merged[merged.length - 1] = { ...prev, content: combined, separator: seg.separator };
+        continue;
+      }
     }
+    merged.push(seg);
   }
 
   const spans = merged.filter(({ content }) => content.trim());
-  return spans.length > 0 ? spans : [{ content: text, start: 0 }];
+  if (spans.length === 0) return [{ content: text, start: 0 }];
+  if (!factSafe) return spans;
+  // Fact-safe replies keep sentence punctuation attached to the preceding
+  // bubble; newlines only mark a bubble boundary and are not re-emitted.
+  return spans.map(({ content, separator, start }) => ({
+    content: separator && separator !== '\n' ? content + separator : content,
+    start,
+  }));
 }
 
-function enforceSegmentLength(sentences: SourceSpan[], maxLength: number): SourceSpan[] {
+function enforceSegmentLength(
+  sentences: SourceSpan[],
+  maxLength: number,
+  preserveWhitespace = false,
+): SourceSpan[] {
   const limit = Math.max(1, Math.floor(maxLength));
   const result: SourceSpan[] = [];
   for (const sentence of sentences) {
-    let rest = sentence.content.trimStart();
+    let rest = preserveWhitespace ? sentence.content : sentence.content.trimStart();
     let start = sentence.start + sentence.content.length - rest.length;
     while (rest.length > limit) {
       let cut = limit;
@@ -508,12 +535,13 @@ function enforceSegmentLength(sentences: SourceSpan[], maxLength: number): Sourc
         window.lastIndexOf('\n'),
       );
       if (boundary >= Math.floor(limit * 0.55)) cut = boundary + 1;
-      result.push({ content: rest.slice(0, cut).trimEnd(), start });
+      const head = rest.slice(0, cut);
       const remainder = rest.slice(cut);
-      rest = remainder.trimStart();
-      start += cut + remainder.length - rest.length;
+      result.push({ content: preserveWhitespace ? head : head.trimEnd(), start });
+      rest = preserveWhitespace ? remainder : remainder.trimStart();
+      start += cut + (preserveWhitespace ? 0 : remainder.length - rest.length);
     }
-    if (rest.trim()) result.push({ content: rest.trimEnd(), start });
+    if (rest.trim()) result.push({ content: preserveWhitespace ? rest : rest.trimEnd(), start });
   }
   return result;
 }
@@ -523,20 +551,23 @@ function enforceSegmentLength(sentences: SourceSpan[], maxLength: number): Sourc
 export interface SegmentedReply {
   segments: string[];
   originalText: string;
+  /** SHA-256 of the raw text before splitting/humanizing (audit/regression trail). */
+  originalHash: string;
+  /** False when fact/task safety skipped destructive humanizing. */
+  humanized: boolean;
 }
 
 /**
  * Process an LLM reply text into natural chat bubble segments.
  *
  * Pipeline:
- * 1. Trim whitespace
- * 2. Protect kaomoji (replace with placeholders)
- * 3. Strip bracket-wrapped Chinese content (小声) etc.
- * 4. Length check (too long → fallback)
- * 5. Split into sentences
- * 6. Random punctuation removal (human-like)
- * 7. Recover kaomoji
- * 8. Enforce max sentence count
+ * 1. Trim whitespace + detect fact/task-sensitive text (skips destructive transforms)
+ * 2. Protect atomic content (fences, inline code, URLs) and kaomoji
+ * 3. Drop only known decorative bracket tags; factual bracket content survives
+ * 4. Length check + split into sentences
+ * 5. Deterministic punctuation cleanup for pure chit-chat only
+ * 6. Recover kaomoji/atomic placeholders, thin meow only for chit-chat
+ * 7. Record originalText + originalHash for audit
  *
  * @param text Raw LLM reply text
  * @param config Override default config
@@ -545,15 +576,18 @@ export interface SegmentedReply {
 export function segmentReply(text: string, config?: Partial<SegmenterConfig>): SegmentedReply {
   const cfg = { ...DEFAULT_CONFIG, ...config };
 
+  const hash = originalAuditHash(text);
   if (!cfg.enabled) {
     const trimmed = text.trim();
-    return { segments: trimmed ? [trimmed] : [cfg.defaultReply], originalText: text };
+    return { segments: trimmed ? [trimmed] : [cfg.defaultReply], originalText: text, originalHash: hash, humanized: false };
   }
 
   let processed = text.trim();
   if (!processed) {
-    return { segments: [cfg.defaultReply], originalText: text };
+    return { segments: [cfg.defaultReply], originalText: text, originalHash: hash, humanized: false };
   }
+
+  const factSafe = isFactSensitiveReply(processed);
 
   // 1. Protect atomic content before any normalization or bracket stripping.
   const atomic = protectAtomicContent(processed);
@@ -567,29 +601,37 @@ export function segmentReply(text: string, config?: Partial<SegmenterConfig>): S
     kaomojiMapping = protected_.mapping;
   }
 
-  // 2. Strip bracket-wrapped Chinese content (whispers, asides)
-  const bracketPattern = /[(\[（【](?=[^)\]）】]*[一-龥])[^)\]）】]*[)\]）】]/g;
-  processed = processed.replace(bracketPattern, '');
+  // 2. Drop only known decorative bracket tags. Parenthesised facts (prices,
+  // conditions, test-environment notes) must survive verbatim.
+  if (!factSafe) processed = stripDecorativeBrackets(processed);
 
   // 中文长文也必须保留内容，交给安全分段/Telegram 分片；不能静默变成“嗯”。
   const maxLengthDoubled = cfg.maxLength * 2;
   if (getWesternRatio(processed) < 0.1 && processed.length > maxLengthDoubled) {
     logger.info({ length: processed.length, max: maxLengthDoubled }, 'Reply exceeds natural segment length, forcing safe split');
   }
-  const parts = enforceSegmentLength(splitIntoSentences(processed), cfg.maxLength);
+  const parts = enforceSegmentLength(
+    splitIntoSentences(processed, undefined, factSafe),
+    cfg.maxLength,
+    factSafe,
+  );
   const bubbleLimit = Math.max(1, Math.floor(cfg.maxSentenceNum));
   const overflow = parts.length > bubbleLimit;
   const head = overflow ? parts.slice(0, bubbleLimit - 1) : parts;
   // Humanize only the bubbles that were actually split out; the folded tail
   // keeps its original paragraph breaks, spacing and punctuation.
-  let sentences = head.map(({ content }) =>
-    randomRemovePunctuation(content.replace(/[^\S\r\n]*[\r\n]+[^\S\r\n]*/g, ' '), cfg.periodDropRate));
+  let sentences = head.map(({ content }) => {
+    const flattened = content.replace(/[^\S\r\n]*[\r\n]+[^\S\r\n]*/g, ' ');
+    return factSafe ? flattened : humanizePunctuation(flattened, cfg.periodDropRate);
+  });
   if (overflow) {
     const start = parts[bubbleLimit - 1]!.start;
     // Source offsets still identify the tail after probabilistic merging or a
     // size split. Rejoining the parsed strings would invent punctuation.
     const tail = processed.slice(start);
-    sentences.push(...enforceSegmentLength([{ content: tail, start }], cfg.maxLength).map(({ content }) => content));
+    sentences.push(
+      ...enforceSegmentLength([{ content: tail, start }], cfg.maxLength, factSafe).map(({ content }) => content),
+    );
     logger.info({ count: sentences.length, originalCount: parts.length }, 'Merged overflow segments safely');
   }
   if (kaomojiMapping.size > 0) {
@@ -598,20 +640,20 @@ export function segmentReply(text: string, config?: Partial<SegmenterConfig>): S
 
   let final = sentences.filter((s) => s.trim());
   if (final.length === 0) {
-    return { segments: [cfg.defaultReply], originalText: text };
+    return { segments: [cfg.defaultReply], originalText: text, originalHash: hash, humanized: false };
   }
 
-  // 9. 「喵」口癖抑制(过密时稀释到约一半)
-  if (cfg.thinMeow) {
+  // 9. 「喵」口癖抑制(过密时稀释到约一半) — skipped for fact/task replies.
+  if (cfg.thinMeow && !factSafe) {
     final = thinMeowTic(final).filter((s) => s.trim());
     if (final.length === 0) {
-      return { segments: [cfg.defaultReply], originalText: text };
+      return { segments: [cfg.defaultReply], originalText: text, originalHash: hash, humanized: false };
     }
   }
 
   if (atomic.mapping.size > 0) final = recoverAtomicContent(final, atomic.mapping);
 
-  return { segments: final, originalText: text };
+  return { segments: final, originalText: text, originalHash: hash, humanized: !factSafe };
 }
 
 /**

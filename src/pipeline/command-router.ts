@@ -12,6 +12,7 @@
 
 import { env } from '../env.js';
 import { logger } from '../shared/logger.js';
+import { logTextMeta } from '../shared/log-text.js';
 import { callWithFallback } from '../ai/fallback.js';
 import { incrCounter } from '../metrics/registry.js';
 import type { FormattedMessage } from '../shared/types.js';
@@ -28,9 +29,9 @@ const JEV_NONE_KEY = '__none__';
  * round 5（新 goal，用户："不会用其他 bot 的指令 完全乱来"）。
  *
  * 生产实测两次误代发：
- *   09-21 15:27  chat=-1003821093564  用户说「等下又要签到水句开盲盒了」
+ *   09-21 15:27  chat=-1001000000009  用户说「等下又要签到水句开盲盒了」
  *              -> bot 向 nmnmfunbot 发了 /checkin
- *   09-22 14:31  chat=-1004430867819  用户说「争取以后能有一周的全勤吧」
+ *   09-22 14:31  chat=-1001000000005  用户说「争取以后能有一周的全勤吧」
  *              -> bot 又向 nmnmfunbot 发了 /checkin
  *
  * 两条都**不是**在要求签到，是在闲聊里提到"签到"这件事。
@@ -127,7 +128,7 @@ async function classifyWithJev(text: string, chatId: number, ready: BotCommandPr
       // 顺带：unsure 会回落 LLM judge，那是几秒的额外延迟；
       // 有了计数才知道这个代价值不值。
       logger.info(
-        { chatId, bot: hit.bot, cmd: hit.command, preview: text.slice(0, 60) },
+        { chatId, bot: hit.bot, cmd: hit.command, ...logTextMeta(text, 60) },
         'command-router: 撞名命令未显式指定 → 不代发（回落 LLM judge）',
       );
       incrCounter('command_collision_guard_total', { chat: chatId });

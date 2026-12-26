@@ -12,7 +12,7 @@ vi.mock('../../../src/db/sqlite.js', () => ({ getDb: () => f.db }));
 vi.mock('../../../src/env.js', () => ({ env: () => ({ QUEUE_CONCURRENCY: f.concurrency }) }));
 vi.mock('../../../src/meta/flags.js', () => ({ isTelegramHeartBatchChat: () => f.enabled }));
 vi.mock('../../../src/shared/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn() } }));
-vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: f.metric }));
+vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: f.metric, observeHistogram: vi.fn() }));
 import { withWaitRecheckSlot as waitForSlot } from '../../../src/meta/wait-recheck-slot.js';
 import { acceptTelegramHeartCandidate, checkTelegramHeartClaim, claimTelegramHeartBatch, claimTelegramHeartRecheck, finishTelegramHeartBatch,
   interruptTelegramHeartScope, renewTelegramHeartClaimOwnership, telegramHeartScope } from '../../../src/meta/telegram-heart-store.js';

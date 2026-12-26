@@ -100,12 +100,12 @@ heart 做三件事，只有一件该走：
 ## 四补二、核对中发现的真实缺口（已修）
 
 ### Frame 没有告诉模型"你是谁"
-测 `@hunhebi_bot 在吗` 时，模型回答："这条是@nyatbot的，和身为啾咪囝的我无关，不用接"
+测 `@example_nyat_bot 在吗` 时，模型回答："这条是@nyatbot的，和身为啾咪囝的我无关，不用接"
 → **它认不出自己的用户名**。Frame 只渲染了"你"代表人称，却没给身份。
 
 **已修**：Frame 新增 `identity`（uid/username/displayName），渲染成
-`[你是谁] 你是 啾咪囝 / @hunhebi_bot。群里 @ 这两个名字就是在叫你。`
-修复后：`@hunhebi_bot 在吗` → speak ✓，`啾咪囝 帮我看看` → speak ✓
+`[你是谁] 你是 啾咪囝 / @example_nyat_bot。群里 @ 这两个名字就是在叫你。`
+修复后：`@example_nyat_bot 在吗` → speak ✓，`啾咪囝 帮我看看` → speak ✓
 
 ### 顺带
 新增 `addressedToOthers` 事实（`[这条是说给谁的] 这条消息是问 @xiaolin 的，不是问你。`）。

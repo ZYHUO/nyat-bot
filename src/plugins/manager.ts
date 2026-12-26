@@ -2,7 +2,7 @@ import { downloadPlugin, fetchMarketIndex, type PluginHttpRequest } from './mark
 import { loadSkills } from '../pipeline/tools/skill-loader.js';
 import type { InstalledPluginView } from './store.js';
 import { PluginStore } from './store.js';
-import type { MarketIndex, MarketPlugin } from './schema.js';
+import type { MarketIndex, MarketPlugin, PluginBundle } from './schema.js';
 import { compareVersions } from './version.js';
 
 const RESERVED_TOOL_NAMES = new Set([
@@ -75,6 +75,10 @@ export class PluginManager {
     return this.exclusive(() => this.installOnce(id));
   }
 
+  async installBundle(bundle: PluginBundle, mode: 'install' | 'update' = 'install'): Promise<InstalledPluginView['state']> {
+    return this.exclusive(() => this.installBundleOnce(bundle, mode));
+  }
+
   async update(id: string): Promise<InstalledPluginView['state']> {
     return this.exclusive(() => this.installOnce(id, 'update'));
   }
@@ -98,6 +102,11 @@ export class PluginManager {
     const entry = index.plugins.find(plugin => plugin.id === id);
     if (!entry) throw new Error('plugin_not_in_market');
     const { bundle } = await downloadPlugin(entry, this.indexUrl, this.request);
+    return this.installBundleOnce(bundle, mode);
+  }
+
+  private async installBundleOnce(bundle: PluginBundle, mode: 'install' | 'update'): Promise<InstalledPluginView['state']> {
+    const id = bundle.manifest.id;
     const skillNames = bundle.manifest.skills.map(skill => skill.name);
     return this.store.install(bundle, {
       beforeCommit: async state => {

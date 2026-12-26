@@ -10,6 +10,7 @@
 import { callWithFallback } from '../ai/fallback.js';
 import { env } from '../env.js';
 import { logger } from '../shared/logger.js';
+import { logTextMeta } from '../shared/log-text.js';
 import { loadCachedPrompt } from '../shared/config.js';
 import { saveEpisode, saveExperienceEntries, pruneExperience } from './episodes.js';
 import type { DispatchTask } from '../meta/types.js';
@@ -218,7 +219,7 @@ export async function distillEpisode(args: DistillEpisodeArgs): Promise<DistillR
     parsed.experience = parsed.experience.filter((e) => {
       const dirty = PRINCIPLE_VIOLATION.test(e.content) && e.content.length <= 120;
       if (dirty) {
-        logger.debug({ taskId: task.id, content: e.content }, 'dropped instance-level experience (L1)');
+        logger.debug({ taskId: task.id, ...logTextMeta(e.content, 80) }, 'dropped instance-level experience (L1)');
       }
       return !dirty;
     });

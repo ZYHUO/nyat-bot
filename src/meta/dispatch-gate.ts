@@ -39,6 +39,7 @@ import { recordGateNoAction } from '../pipeline/timing/state-store.js';
 import { setMetaWaitAnchor } from './timing-adapter.js';
 import { scheduleMetaDeferReeval } from './defer.js';
 import type { AttentionLayer } from './types.js';
+import type { MetaDispatchDecision } from './dispatch-decision.js';
 import { dispatchWaitViaAgency, isAgencyWaitTransportEnabled } from '../agent/agency-wait-dispatch.js';
 
 export type DispatchGateVerdict = 'allow' | 'suppress';
@@ -65,6 +66,7 @@ export async function evaluateDispatchGate(opts: {
   layer: AttentionLayer;
   /** 触发来源（heart:… / meta_llm_dispatch / defer_replay:…），进 anchor/defer 条目。 */
   reason: string;
+  dispatchDecision?: MetaDispatchDecision;
   messageId?: number;
   userId?: number;
   textPreview?: string;
@@ -75,7 +77,7 @@ export async function evaluateDispatchGate(opts: {
   deferCount?: number;
 }): Promise<DispatchGateResult> {
   const e = env();
-  if (!e.TIMING_GATE_ENABLED || !e.META_DISPATCH_GATE_ENABLED) {
+  if (!e.TIMING_GATE_ENABLED || (!e.META_DISPATCH_GATE_ENABLED && !e.META_TIMING_DECISION_OWNER_ENABLED)) {
     return { verdict: 'allow', reason: 'dispatch_gate_disabled' };
   }
 
@@ -182,9 +184,8 @@ export async function evaluateDispatchGate(opts: {
           {
             chatId,
             layer,
-            // 保留来源 reason（heart:…），wait-resume 重 ingest 后
-            // autoDispatch 的 heartForce 判断（reason.includes('heart:')）才能再接住。
             reason: `dispatch_gate:${opts.reason}`,
+            dispatchDecision: opts.dispatchDecision,
             messageId: opts.messageId,
             pendingIntent: opts.pendingIntent, messageThreadId: opts.messageThreadId,
             userId: opts.userId,
@@ -239,8 +240,8 @@ export async function evaluateDispatchGate(opts: {
         entry: {
           chatId,
           layer,
-          // 同上：保留来源 reason 让 defer 重放能被 autoDispatch 的 heartForce 接住。
           reason: `dispatch_gate:${opts.reason}`,
+          dispatchDecision: opts.dispatchDecision,
           messageId: opts.messageId,
             pendingIntent: opts.pendingIntent, messageThreadId: opts.messageThreadId,
           userId: opts.userId,

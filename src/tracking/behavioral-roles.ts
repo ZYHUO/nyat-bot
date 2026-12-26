@@ -13,6 +13,7 @@ import { getRedis } from '../db/redis.js';
 import { getRecent } from '../pipeline/context/manager.js';
 import { callWithFallback } from '../ai/fallback.js';
 import { logger } from '../shared/logger.js';
+import { beijingHour } from '../shared/beijing-time.js';
 
 const ROLE_ANALYSIS_BATCH_SIZE = 8;   // tunable — users tagged per call
 const ROLE_ANALYSIS_MIN_MSGS = 5;     // tunable — min messages to be eligible
@@ -45,7 +46,7 @@ export async function collectUserStats(chatId: number): Promise<UserStat[]> {
     a.msgs += 1;
     a.chars += text.length;
     if (EMOJI_RE.test(text) || m.sticker) a.emoji += 1;
-    const hour = new Date(m.timestamp * 1000).getHours();
+    const hour = beijingHour(new Date(m.timestamp * 1000));
     if (hour < 6) a.night += 1;
     if (m.replyTo) a.reply += 1;
     acc.set(m.uid, a);

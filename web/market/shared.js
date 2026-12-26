@@ -112,13 +112,13 @@
   function errorMessage(error) {
     const code = error && error.code;
     const messages = {
-      plugin_marketplace_review_unavailable: '提交已保存，但自动审核暂时无法开始。系统会稍后重试，请保留此页面查看状态。',
+      plugin_marketplace_review_unavailable: '导入已保存，但自动审核暂时无法开始。系统会稍后重试，请保留此页面查看状态。',
       plugin_marketplace_rate_limited: '提交过于频繁，请稍后再试。',
       plugin_marketplace_rate_limit_unavailable: '提交服务暂时不可用，请稍后重试。',
-      invalid_plugin_encoding: '插件文件不是有效的 UTF-8 文本，请重新保存为 UTF-8 后上传。',
-      invalid_plugin_json: '插件文件不是有效的 JSON，请修正语法后重试。',
-      invalid_plugin_package: '插件包格式或安全校验未通过，请根据提示修正后重试。',
-      plugin_package_too_large: '插件包超过 2 MiB，请缩小后重试。',
+      invalid_plugin_encoding: 'Mod文件不是有效的 UTF-8 文本，请重新保存为 UTF-8 后上传。',
+      invalid_plugin_json: 'Mod文件不是有效的 JSON，请修正语法后重试。',
+      invalid_plugin_package: 'Mod包格式或安全校验未通过，请根据提示修正后重试。',
+      plugin_package_too_large: 'Mod包超过 2 MiB，请缩小后重试。',
       unauthorized: '你的管理员会话无效，请重新登录。',
       csrf_blocked: '请求来源校验失败，请从市场页面重新操作。',
     };
@@ -184,12 +184,12 @@
   function kindLabel(value) {
     if (value === 'mcp') return 'MCP';
     if (value === 'skill') return 'Skill';
-    return titleCase(value) || '插件';
+    return titleCase(value) || 'Mod';
   }
 
   function sourceLabel(value) {
     if (value === 'builtin') return '内置';
-    if (value === 'community') return '社区';
+    if (value === 'community') return '私有导入';
     return titleCase(value) || '未知';
   }
 

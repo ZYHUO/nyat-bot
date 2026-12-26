@@ -13,6 +13,8 @@ export interface BotGroupMetadata {
   /** 场所类型：普通群，或主人配置的广播频道（channel-as-chat）。频道不是群：
    *  没有成员发言，bot 在那里只能发独立成帖的广播。 */
   chatKind: 'group' | 'channel';
+  canPost?: boolean;
+  link?: string;
   membership: 'member' | 'not_member';
   evidence: 'telegram_getChatMember' | 'onebot_get_group_list';
   verifiedAt: number;
@@ -192,7 +194,13 @@ async function telegramChannelEntry(accountId: string, channelId: number, query:
   if (!present && !absent) return null;
   const title = 'title' in chat && typeof chat.title === 'string' ? chat.title.trim().slice(0, 1024) : '';
   if (!title || !matches(title, query)) return null;
-  return { chatId: channelId, platform: 'telegram', accountId, title, chatKind: 'channel',
+  const canPost = member.status === 'creator'
+    || (member.status === 'administrator' && member.can_post_messages === true);
+  const username = 'username' in chat && typeof chat.username === 'string' && chat.username.trim()
+    ? chat.username.trim()
+    : null;
+  const link = username ? `https://t.me/${username}` : undefined;
+  return { chatId: channelId, platform: 'telegram', accountId, title, chatKind: 'channel', canPost, ...(link ? { link } : {}),
     membership: present ? 'member' : 'not_member', evidence: 'telegram_getChatMember', verifiedAt: Date.now(),
     contentAccess: 'not_granted', sensitive: (env().MEMORY_SENSITIVE_CHAT_IDS ?? []).includes(channelId) };
 }

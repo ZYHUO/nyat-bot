@@ -111,7 +111,7 @@ describe('entity-name shape guard (2026-09-18 pollution fix)', () => {
     // generous enough for genuine chat titles.
     const title = 'Uzumaru公群 | 音游交流群版 🔥东南亚上押1920U 不灵不开 灵车狂欢';
     expect(title.length).toBeGreaterThan(40);
-    expect(upsertEntity(title, 'place', { type: 'supergroup' }, -1003184176508)).not.toBeNull();
+    expect(upsertEntity(title, 'place', { type: 'supergroup' }, -1001000000002)).not.toBeNull();
   });
 
   it('still allows a legitimate short topic to be written and read back', () => {

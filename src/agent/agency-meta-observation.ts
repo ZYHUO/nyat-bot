@@ -77,6 +77,7 @@ function observeAdapter(action: AgencyAction): {
 export async function recordMetaDispatchObservation(
   input: RecordMetaDispatchObservationInput,
 ): Promise<RecordMetaDispatchObservationResult> {
+  await Promise.resolve();
   if (!input || typeof input !== "object")
     return { ok: false, reason: "invalid_input" };
   if (!validChatId(input.chatId))

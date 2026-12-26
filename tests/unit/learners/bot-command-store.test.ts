@@ -54,8 +54,8 @@ describe('upsertCommandObservation + 成熟度', () => {
   // 其中 16 个 blocked 行的 needs_admin 其实是 0。一次没看懂就永久判刑，
   // 比漏放行危险得多——漏放行只是少用一次，误判是这条命令永远学不来。
   it('首次插入只读命令 → learning,observation=1,needs_admin 没表态=null', () => {
-    upsertCommandObservation({ botUsername: 'uzumaru_geoip_bot', command: '/geo', usageSyntax: '/geo <IP>', useScenario: '查IP', outputType: 'text' });
-    const p = getCommandProfile('uzumaru_geoip_bot', '/geo')!;
+    upsertCommandObservation({ botUsername: 'example_geoip_bot', command: '/geo', usageSyntax: '/geo <IP>', useScenario: '查IP', outputType: 'text' });
+    const p = getCommandProfile('example_geoip_bot', '/geo')!;
     expect(p.status).toBe('learning');
     expect(p.observation_count).toBe(1);
     expect(p.needs_admin).toBeNull(); // 不知道 ≠ 需要

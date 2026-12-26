@@ -176,8 +176,8 @@ export function agencyControlAdaptersEnabled(): boolean {
  * operations above.
  *
  * The runtime and the control-adapter factories were built with different
- * signatures, which is why nothing connected them: `agency-proposals.ts` passed
- * a local stub that only returned `{recorded: true}` and never read anything.
+ * signatures, which is why the retired proposal bridge passed a local stub that
+ * only returned `{recorded: true}` and never read anything.
  */
 export function runtimeAdaptersFromHost(): Partial<
   Record<string, (action: unknown, context: AgencyAdapterContext) => Promise<unknown>>

@@ -15,7 +15,7 @@ const redisMock = {
 };
 vi.mock('../../../src/db/redis.js', () => ({ getRedis: () => redisMock }));
 
-const envMock = { ECHO_ENABLED: true, BOT_USERNAME: 'hunhebi_bot', BOT_NICKNAMES: ['啾咪囝'] };
+const envMock = { ECHO_ENABLED: true, BOT_USERNAME: 'example_nyat_bot', BOT_NICKNAMES: ['啾咪囝'] };
 vi.mock('../../../src/env.js', () => ({ env: () => envMock }));
 
 const closeSpy = vi.fn(() => true);

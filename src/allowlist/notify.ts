@@ -11,7 +11,7 @@ export async function onBotJoinedGroup(
   chatId: number,
 ): Promise<void> {
   if (!config.enabled) {
-    await safeSend(bot, chatId, '⚠️ 白名单功能未开启，Bot 可能无法正常使用。');
+    await safeSend(bot, chatId, '✅ Bot 已就绪，可以正常使用了！');
     return;
   }
 

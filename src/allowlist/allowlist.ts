@@ -1,6 +1,7 @@
 import type { Redis } from 'ioredis';
 import { randomBytes } from 'crypto';
 import { logger } from '../shared/logger.js';
+import { beijingDateKey } from '../shared/beijing-time.js';
 import type {
   AllowlistConfig,
   GroupRecord,
@@ -50,7 +51,8 @@ export async function submit(
   params: SubmitParams,
 ): Promise<SubmitResult> {
   // 1. Rate limit
-  const dateKey = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  // 产品口径是北京日（用户看到的“今天”），不是 UTC 日。
+  const dateKey = beijingDateKey().replace(/-/g, '');
   const rlKey = `${config.redisPrefix}rl:${params.userId}:${dateKey}`;
   const count = await redis.incr(rlKey);
   if (count === 1) await redis.expire(rlKey, 90000);

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { FormattedMessage } from '../../../src/shared/types.js';
 
 vi.mock('../../../src/env.js', () => {
-  const e: Record<string, unknown> = { PEER_REACTION_ENABLED: true, BOT_USERNAME: 'hunhebi_bot', BOT_NICKNAMES: ['本喵', '啾咪囝'] };
+  const e: Record<string, unknown> = { PEER_REACTION_ENABLED: true, BOT_USERNAME: 'example_nyat_bot', BOT_NICKNAMES: ['本喵', '啾咪囝'] };
   return { env: () => e, _e: e };
 });
 vi.mock('../../../src/shared/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() } }));
@@ -55,7 +55,7 @@ describe('maybePeerReaction', () => {
   it('@/回复我 → 让位(不双答)', async () => {
     await maybePeerReaction(-100, peer({ replyTo: { messageId: 1, uid: BOT_UID, fullName: 'me', textSnippet: 'x' } }), BOT_UID);
     expect(sendMessage).not.toHaveBeenCalled();
-    await maybePeerReaction(-100, peer({ textContent: '@hunhebi_bot 在吗' }), BOT_UID);
+    await maybePeerReaction(-100, peer({ textContent: '@example_nyat_bot 在吗' }), BOT_UID);
     expect(sendMessage).not.toHaveBeenCalled();
   });
 

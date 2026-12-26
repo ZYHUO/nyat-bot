@@ -25,11 +25,11 @@ function nowSec(): number {
  * 黑板总闸。
  *
  * 2026-09-21：`CORE_BLACKBOARD_ENABLED` 这个旗标此前是**死的**——env.ts 里声明了、
- * .env 里开着，而全仓库没有一处读它。黑板被四个模块（agent/cognitive-workspace、
- * agency-intent-adapter、core/promote、core/loop）当存储层无条件用着，
+ * .env 里开着，而全仓库没有一处读它。黑板被 agent/cognitive-workspace、
+ * agency-intent-adapter 和 L2 执行层当存储层无条件用着，
  * 测试把它设成 false 以为关掉了黑板，其实什么都没验证。
  *
- * 现在它在 store 边界上门控全部四个入口。关掉时语义是自洽的：
+ * 现在它在 store 边界上门控全部入口。关掉时语义是自洽的：
  *   写不进（writeEntry → {ok:false}）、读不出（null / []）、状态不迁（false）。
  * 三个"空"都是这些函数的既有正常返回，调用方本来就要处理，不需要额外分支。
  *

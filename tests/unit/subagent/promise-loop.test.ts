@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeliveryIntentRedis } from '../../helpers/delivery-intent-redis.js';
 const intentRedis = createDeliveryIntentRedis();
 
-const MASTER = 6251541967;
-const GROUP = -1002450361141;
+const MASTER = 1000000001;
+const GROUP = -1001000000011;
 
 const sendMessage = vi.fn();
 const sendChatAction = vi.fn(async () => undefined);

@@ -3,9 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // host 层 allowlist 命名空间测试：闸（flag / DM-only / master-only）+ 到 bot-flow 的接线。
 // bot-flow 模块整体 mock 掉——流程逻辑在 tests/unit/allowlist/bot-flow.test.ts 覆盖。
 
-const MASTER = 6251541967;
+const MASTER = 1000000001;
 const OTHER_USER = 12345;
-const GROUP = -1002450361141;
+const GROUP = -1001000000011;
 
 const applyViaBot = vi.fn(async () => ({ kind: 'approved', chatId: GROUP, title: '好群', confidence: 0.95, reason: 'ok' }));
 const masterApprove = vi.fn(async () => ({ kind: 'approved', chatId: GROUP, title: '好群' }));

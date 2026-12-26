@@ -8,12 +8,12 @@ import { describe, expect, it, vi } from 'vitest';
  * 先验再修——通过 GLOBAL_FETCH_PROXY 直连 Telegram（本地 DNS 把
  * api.telegram.org 解析到 Facebook 的 IP，不走代理连不上）：
  *
- *   -1004430867819 @uzumaru_geoip_bot  left
- *   -1003543275052 @uzumaru_geoip_bot  left
- *   -1004451430063 @KairoClaw_bot      left
- *   -1003350411234 @uzumaru_geoip_bot  left
- *   -1002683458784 @KairoClaw_bot      left
- *   -1003543275052 @KairoClaw_bot      administrator  ← 只有一个真在
+ *   -1001000000005 @example_geoip_bot  left
+ *   -1001000000010 @example_geoip_bot  left
+ *   -1001000000008 @KairoClaw_bot      left
+ *   -1001000000003 @example_geoip_bot  left
+ *   -1001000000013 @KairoClaw_bot      left
+ *   -1001000000010 @KairoClaw_bot      administrator  ← 只有一个真在
  *
  * 今天 18 次代发里 5 个目标不在群 → 38 次无回执 → 用户看到"天天调用、啥都没有"。
  */

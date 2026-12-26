@@ -36,3 +36,9 @@ __pycache__/
 demo.html
 # Local operator backups are not source releases.
 *.bak-*
+
+node_modules
+dist
+.evo.log
+.evo-status
+.evo-last-message.md

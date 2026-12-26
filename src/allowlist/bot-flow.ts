@@ -423,8 +423,6 @@ export async function reviewOnJoin(
   chatId: number,
   inviter: { uid: number; username?: string; firstName?: string },
 ): Promise<void> {
-  if (!deps.config.enabled) return;
-
   const existing = await allowlist.getGroupRecord(deps.redis, deps.config, chatId);
   if (existing?.approved) {
     if (!existing.enabled) {

@@ -12,7 +12,7 @@ import { CODEACT_CAPABILITY_METHODS, selectCodeActCapabilities } from '../../../
 
 const envMock: Record<string, unknown> = {
   ANTIAD_KICK_ENABLED: false,
-  MASTER_UID: 6251541967,
+  MASTER_UID: 1000000001,
   CODEACT_ADMIN_ENABLED: true,
 };
 vi.mock('../../../src/env.js', () => ({ env: () => envMock }));
@@ -86,7 +86,7 @@ describe('admin.kick 的安全边界', () => {
   });
 
   it('宿主群管理守卫保留，但隔离模型没有 kick 能力或对应提示', () => {
-    const ex = readFileSync('src/subagent/executor.ts', 'utf8');
+    const ex = readFileSync('src/subagent/executor-system.ts', 'utf8');
     const template = ex.match(/const EXECUTOR_SYSTEM = `([\s\S]*?)\n`;/)?.[1];
     expect(template).toBeTruthy();
     expect(buildCodeActSystemPrompt(template!)).not.toContain('admin.kick');

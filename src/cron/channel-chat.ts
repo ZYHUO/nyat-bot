@@ -24,7 +24,7 @@ export const CHANNEL_ACCOUNTING_HOLD_KEY = 'xxb:channel_chat:accounting_hold';
 export const CHANNEL_COMMIT_PREFIX = 'xxb:channel_chat:commit:';
 const CHANNEL_RESERVATION_TTL_SEC = 3600;
 
-/** 与 dream-journal 的规范化一致：3954993432 → -1003954993432；已是负数原样。 */
+/** 与 dream-journal 的规范化一致：1234567890 → -1001234567890；已是负数原样。 */
 export function normalizeChannelChatId(raw: number): number {
   if (!raw || !Number.isFinite(raw)) return 0;
   if (raw < 0) return raw;
@@ -73,6 +73,105 @@ export async function resolveConfiguredDestination(): Promise<ConfiguredDestinat
 export async function resolveVerifiedChannelChatId(): Promise<number | null> {
   const resolved = await resolveConfiguredDestination();
   return resolved?.kind === 'channel' && env().CHANNEL_CHAT_ENABLED === true ? resolved.id : null;
+}
+
+export interface SpeakableChannelInfo {
+  configured: boolean;
+  enabled: boolean;
+  verified: boolean;
+  channelId: number | null;
+  title: string | null;
+  link: string | null;
+  memberStatus: string | null;
+  canPost: boolean;
+}
+
+const SPEAKABLE_CHANNEL_CACHE_TTL_MS = 60_000;
+let speakableChannelCache: {
+  key: string;
+  at: number;
+  value: SpeakableChannelInfo;
+} | null = null;
+
+export function clearSpeakableChannelCache(): void {
+  speakableChannelCache = null;
+}
+
+/** Resolve live metadata and posting permission for the configured broadcast channel. */
+export async function resolveSpeakableChannelInfo(opts?: { bypassCache?: boolean }): Promise<SpeakableChannelInfo> {
+  const e = env();
+  const enabled = e.CHANNEL_CHAT_ENABLED === true;
+  const configuredId = resolveConfiguredChannelChatId();
+  if (configuredId === null) {
+    return {
+      configured: false,
+      enabled,
+      verified: false,
+      channelId: null,
+      title: null,
+      link: null,
+      memberStatus: null,
+      canPost: false,
+    };
+  }
+  const cacheKey = `${enabled ? 1 : 0}:${configuredId}`;
+  const nowMs = Date.now();
+  if (!opts?.bypassCache && speakableChannelCache && speakableChannelCache.key === cacheKey && nowMs - speakableChannelCache.at < SPEAKABLE_CHANNEL_CACHE_TTL_MS) {
+    return speakableChannelCache.value;
+  }
+  let value: SpeakableChannelInfo = {
+    configured: true,
+    enabled,
+    verified: false,
+    channelId: configuredId,
+    title: null,
+    link: null,
+    memberStatus: null,
+    canPost: false,
+  };
+  try {
+    const { getBot, getBotUid } = await import('../bot/bot.js');
+    const bot = getBot();
+    const botUid = getBotUid();
+    const [chat, member] = await Promise.all([
+      bot.api.getChat(configuredId),
+      bot.api.getChatMember(configuredId, botUid),
+    ]);
+    const chatRec = chat as unknown as Record<string, unknown>;
+    const memberRec = member as unknown as Record<string, unknown>;
+    const isChannel = chatRec['type'] === 'channel';
+    const title = typeof chatRec['title'] === 'string' && chatRec['title'].trim()
+      ? chatRec['title'].trim().slice(0, 128)
+      : null;
+    const username = typeof chatRec['username'] === 'string' && chatRec['username'].trim()
+      ? chatRec['username'].trim()
+      : null;
+    const inviteLink = typeof chatRec['invite_link'] === 'string' && chatRec['invite_link'].trim()
+      ? chatRec['invite_link'].trim()
+      : null;
+    const link = username ? `https://t.me/${username}` : inviteLink;
+    const memberStatus = typeof memberRec['status'] === 'string' ? memberRec['status'] : null;
+    const canPost = isChannel && (
+      memberStatus === 'creator'
+      || (memberStatus === 'administrator' && memberRec['can_post_messages'] === true)
+    );
+    value = {
+      configured: true,
+      enabled,
+      verified: isChannel,
+      channelId: configuredId,
+      title,
+      link,
+      memberStatus,
+      canPost,
+    };
+  } catch {
+    // Fail-closed on API errors; never claim verified/canPost without a live receipt.
+  }
+  if (!opts?.bypassCache) {
+    speakableChannelCache = { key: cacheKey, at: nowMs, value };
+  }
+  return value;
 }
 
 /** 上海日界的日期戳（与 dream-journal 的 todayStamp 同口径）。 */

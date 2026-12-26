@@ -179,6 +179,14 @@ class QQBackupTests(unittest.TestCase):
         self.assertEqual(set(popen.call_args.kwargs['env']), {'PATH', 'LANG', 'HOME'})
         self.assertNotIn('shell', popen.call_args.kwargs)
 
+    def test_optional_hook_failure_returns_a_manifest_safe_skip(self):
+        process = MagicMock(); process.wait.return_value = 1
+        with patch.object(backup, 'trusted_hook', return_value=Path('/usr/local/libexec/fixed')), patch.object(backup.subprocess, 'Popen', return_value=process):
+            observed = backup.run_pre_capture({'pre_capture_script': '/usr/local/libexec/fixed',
+                'pre_capture_failure_policy': 'allow'})
+        self.assertEqual(observed, {'kind': 'pre-capture-skipped', 'status': 'unavailable',
+            'reason': 'external_snapshot_unavailable'})
+
     def test_hook_timeout_kills_process_group_before_return(self):
         process = MagicMock(pid=123); process.wait.side_effect = [subprocess.TimeoutExpired('fixed', 175), 0]; process.poll.return_value = None
         with patch.object(backup, 'trusted_hook', return_value=Path('/fixed')), patch.object(backup.subprocess, 'Popen', return_value=process), patch.object(backup.os, 'killpg', create=True) as kill:
@@ -225,10 +233,24 @@ class QQBackupTests(unittest.TestCase):
         def lock(_path):
             calls.append('lock'); yield; calls.append('unlock')
         config = {'staging_root': str(self.root), 'lock_file': 'lock', 'min_free_bytes': 0}
-        with patch.object(backup, 'validate_identity_metadata'), patch.object(backup, 'retention_policy'), patch.object(backup, 'exclusive_lock', side_effect=lock), patch.object(backup, 'recover_writers'), patch.object(backup, 'verify_live_release'), patch.object(backup, 'run_pre_capture', side_effect=lambda _: (calls.append('hook'), (_ for _ in ()).throw(RuntimeError('synthetic_failure')))[1]), patch.object(backup, 'stopped_writers') as stopped:
+        with patch.object(backup, 'validate_identity_metadata'), patch.object(backup, 'retention_policy'), patch.object(backup, 'cleanup_local_staging'), patch.object(backup, 'exclusive_lock', side_effect=lock), patch.object(backup, 'recover_writers'), patch.object(backup, 'verify_live_release'), patch.object(backup, 'run_pre_capture', side_effect=lambda _: (calls.append('hook'), (_ for _ in ()).throw(RuntimeError('synthetic_failure')))[1]), patch.object(backup, 'stopped_writers') as stopped:
             with self.assertRaisesRegex(RuntimeError, 'synthetic_failure'): backup.capture(config, local_only=True)
-        self.assertEqual(calls, ['lock', 'hook']); stopped.assert_not_called()
+        self.assertEqual(calls[-2:], ['lock', 'hook']); stopped.assert_not_called()
         self.assertFalse(any(self.root.rglob('COMPLETE.json')))
+
+    def test_optional_hook_failure_does_not_block_central_capture(self):
+        @contextlib.contextmanager
+        def stopped(_config, _run):
+            yield []
+        config = {'staging_root': str(self.root), 'lock_file': 'lock', 'min_free_bytes': 0,
+                  'sqlite_path': 'unused', 'redis': {'binary': 'redis-cli', 'port': 1}, 'qdrant': {},
+                  'archives': [], 'release': 'a' * 40, 'embedding': {},
+                  'pre_capture_script': '/fixed', 'pre_capture_failure_policy': 'allow'}
+        with patch.object(backup, 'validate_identity_metadata'), patch.object(backup, 'retention_policy'), patch.object(backup, 'exclusive_lock', side_effect=lambda _: contextlib.nullcontext()), patch.object(backup, 'recover_writers'), patch.object(backup, 'verify_live_release'), patch.object(backup, '_run_pre_capture_required', side_effect=RuntimeError('synthetic_failure')), patch.object(backup, 'stopped_writers', side_effect=stopped), patch.object(backup, 'snapshot_sqlite', return_value=[]), patch.object(backup, 'snapshot_qdrant'), patch.object(backup, 'command'), patch.object(backup, 'sqlite_watermarks', return_value={}), patch.object(backup, 'verify_generation'):
+            generation = backup.capture(config, local_only=True)
+        manifest = json.loads((generation / 'manifest.json').read_text())
+        self.assertEqual(manifest['externalSnapshots'], [{'kind': 'pre-capture-skipped',
+            'status': 'unavailable', 'reason': 'external_snapshot_unavailable'}])
 
     def test_capture_labels_external_snapshot_separate_from_central_quiescence(self):
         observed = []

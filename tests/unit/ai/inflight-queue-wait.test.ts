@@ -79,7 +79,7 @@ vi.mock('../../../src/ai/smart-group.js', () => ({
   smartGroupAutoAssign: async () => [],
   isAutoAssignEnabled: () => false,
 }));
-vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: incrCounterMock }));
+vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: incrCounterMock, observeHistogram: vi.fn() }));
 
 import { callWithFallback } from '../../../src/ai/fallback.js';
 import { AIError } from '../../../src/shared/errors.js';

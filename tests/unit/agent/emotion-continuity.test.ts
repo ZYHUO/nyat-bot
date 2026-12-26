@@ -249,4 +249,40 @@ describe('affect revision projection', () => {
     const workspace = await buildCognitiveWorkspace({ chatId: 42 });
     expect(workspace.parts.find((part) => part.id === 'workspace:affect')?.text).toContain('模型感受候选，非外部事实');
   });
+
+  it('carries nuanced negative feelings from Meta proposals into expression hints and workspace', async () => {
+    recordAffectEpisode({
+      ...affect('complex', base + 30),
+      kind: 'disappointment',
+      secondaryKind: 'hurt',
+      state: '以为对方会上心，结果被敷衍了，有点委屈但还想靠近',
+      expressionState: '语气轻一点，不装没事，也不连环追问',
+      expiresAt: base + 30 + 12 * 3600,
+    });
+    const hints = getInnerStateTendencies(42).join(' ');
+    expect(hints).toContain('失望');
+    expect(hints).toContain('被刺到');
+    expect(hints).toContain('以为对方会上心');
+    expect(hints).toContain('不必复述这段记录');
+    const workspace = await buildCognitiveWorkspace({ chatId: 42 });
+    const text = workspace.parts.find((part) => part.id === 'workspace:affect')?.text ?? '';
+    expect(text).toContain('失望');
+    expect(text).toContain('也有一点被刺到');
+    expect(text).toContain('以为对方会上心');
+    expect(text).toContain('对事不对人');
+    expect(text).toContain('不要逐项汇报');
+  });
+
+  it('expires stale negative affect instead of letting it colour every later reply', async () => {
+    recordAffectEpisode({
+      ...affect('stale', base - 86400),
+      kind: 'anxiety',
+      startedAt: base - 86400,
+      updatedAt: base - 86400,
+      expiresAt: base - 1,
+    });
+    expect(getInnerStateTendencies(42)).toEqual([]);
+    const workspace = await buildCognitiveWorkspace({ chatId: 42 });
+    expect(workspace.parts.some((part) => part.id === 'workspace:affect')).toBe(false);
+  });
 });

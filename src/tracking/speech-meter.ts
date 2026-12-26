@@ -8,13 +8,14 @@
 // 阈值是 30/100/200 量级,几条污染不影响档位,不做排除清单。
 
 import { getRedis } from '../db/redis.js';
+import { beijingDateKey } from '../shared/beijing-time.js';
 
 const KEY = (d: string): string => `xxb:speech:${d}`;
 const TTL_SEC = 3 * 86400;
 
 /** 北京日期字符串(UTC+8 固定,与 life-state 的作息表同日历) */
 export function bjDateStr(now: Date = new Date()): string {
-  return new Date(now.getTime() + 8 * 3600_000).toISOString().slice(0, 10);
+  return beijingDateKey(now);
 }
 
 /** 记一次发言(fire-and-forget,永不抛) */

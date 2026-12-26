@@ -12,9 +12,10 @@ import { acquireAiLease, aiLeaseKeys } from '../../../src/ai/workload.js';
 // REDIS_URL, application getRedis(), existing ports and existing data are never read.
 // NYATBOT_TEST_REDIS_SERVER=/absolute/path/redis-server npx vitest run tests/unit/ai/workload-redis.test.ts
 const serverPath = process.env['NYATBOT_TEST_REDIS_SERVER'];
+const requireRedis = process.env['NYATBOT_REQUIRE_REDIS_TEST'] === '1';
 const pause = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
 
-describe.skipIf(!serverPath)('AI leases against isolated Redis Lua', () => {
+describe.skipIf(!serverPath && !requireRedis)('AI leases against isolated Redis Lua', () => {
   let child: ChildProcess | undefined;
   let dir: string | undefined;
   let redis: Redis | undefined;
@@ -27,7 +28,9 @@ describe.skipIf(!serverPath)('AI leases against isolated Redis Lua', () => {
     acquireAiLease(client(), { ...options, ...overrides });
 
   beforeAll(async () => {
-    if (!serverPath || !isAbsolute(serverPath)) throw new Error('Test Redis path must be absolute');
+    if (!serverPath || !isAbsolute(serverPath)) {
+      throw new Error('NYATBOT_REQUIRE_REDIS_TEST=1 requires an absolute NYATBOT_TEST_REDIS_SERVER path');
+    }
     dir = await mkdtemp(join(tmpdir(), 'nyat-ai-lease-'));
     const socket = join(dir, 'redis.sock');
     let startupError: Error | undefined;

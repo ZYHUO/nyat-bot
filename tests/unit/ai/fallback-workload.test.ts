@@ -42,7 +42,7 @@ vi.mock('../../../src/env.js', () => ({ env: () => state.config }));
 vi.mock('../../../src/shared/logger.js', () => ({
   logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() },
 }));
-vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: state.counter }));
+vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: state.counter, observeHistogram: vi.fn() }));
 vi.mock('../../../src/ai/events.js', () => ({ emitLlmResult: vi.fn(), emitLlmError: vi.fn() }));
 
 import { callWithFallback } from '../../../src/ai/fallback.js';
@@ -82,25 +82,46 @@ beforeEach(() => {
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
 describe('fallback workload lease integration', () => {
+  it('releases account capacity even when model cleanup stalls then rejects', async () => {
+    const cleanup = deferred<void>();
+    const active = new Set(['account', 'model']);
+    state.acquire.mockResolvedValueOnce({ release: async () => { active.delete('account'); } })
+      .mockResolvedValueOnce({ release: () => cleanup.promise });
+    const response = await callWithFallback(base);
+    const held = [...active];
+    cleanup.reject(new Error('release offline'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(response.content).toBe('ok');
+    expect(held).toEqual(['model']);
+    expect(state.provider).toHaveBeenCalledOnce();
+  });
+
   it('passes background context and leaves concurrent foreground interactive', async () => {
     const pending = deferred<AICallResult>();
     state.provider.mockImplementationOnce(() => pending.promise);
     const background = runWithAiWorkload('background', () => callWithFallback(base));
     await vi.advanceTimersByTimeAsync(0);
     await callWithFallback(base);
-    expect(state.acquire.mock.calls.map(call => call[1].workload)).toEqual(['background', 'interactive']);
-    expect(state.acquire.mock.calls[0]![1]).toMatchObject({ totalLimit: 2, backgroundLimit: 1 });
+    expect(state.acquire.mock.calls.map(call => call[1].workload)).toEqual([
+      'background', 'background', 'interactive', 'interactive',
+    ]);
+    expect(state.acquire.mock.calls[0]![1]).toMatchObject({ totalLimit: 7, backgroundLimit: 6 });
+    expect(state.acquire.mock.calls[1]![1]).toMatchObject({ totalLimit: 2, backgroundLimit: 1 });
     expect(state.releases[0]).not.toHaveBeenCalled();
+    expect(state.releases[1]).not.toHaveBeenCalled();
     pending.resolve(result());
     await background;
     expect(state.releases[0]).toHaveBeenCalledTimes(1);
+    expect(state.releases[1]).toHaveBeenCalledTimes(1);
   });
 
   it('uses the effective per-label timeout and honors caller caps', async () => {
     state.labelTimeout = 600_000;
     await callWithFallback(base);
     await callWithFallback({ ...base, maxTimeoutMs: 5000 });
-    expect(state.acquire.mock.calls.map(call => call[1].timeoutMs)).toEqual([600_000, 5000]);
+    expect(state.acquire.mock.calls.map(call => call[1].timeoutMs)).toEqual([
+      600_000, 600_000, 5000, 5000,
+    ]);
     expect(state.provider.mock.calls.map(call => call[2].timeout)).toEqual([600_000, 5000]);
   });
 
@@ -108,23 +129,26 @@ describe('fallback workload lease integration', () => {
     state.config.AI_WORKLOAD_BUDGET_ENABLED = false;
     await runWithAiWorkload('background', () => callWithFallback(base));
     expect(state.acquire).not.toHaveBeenCalled();
-    expect(state.incr).toHaveBeenCalledWith('xxb:ai:inflight:shared-model');
-    expect(state.decr).toHaveBeenCalledTimes(1);
+    expect(state.incr.mock.calls.map(call => call[0])).toEqual([
+      expect.stringMatching(/^xxb:ai:inflight-account:/),
+      'xxb:ai:inflight:shared-model',
+    ]);
+    expect(state.decr).toHaveBeenCalledTimes(2);
   });
 
   it('does not start a provider if the enabled lease backend fails', async () => {
     state.acquire.mockRejectedValue(new Error('Redis unavailable'));
     await expect(callWithFallback(base)).rejects.toThrow('All labels exhausted');
     expect(state.provider).not.toHaveBeenCalled();
-    expect(state.counter).toHaveBeenCalledWith('llm_workload_admission_error_total',
-      { model: 'shared-model', workload: 'interactive' });
+    expect(state.counter).toHaveBeenCalledWith('llm_account_admission_error_total',
+      { label: 'primary' });
   });
 
   it('releases failed and successful sequential attempts exactly once', async () => {
     state.usage.backups = ['backup'];
     state.provider.mockRejectedValueOnce(new Error('primary failed')).mockResolvedValueOnce(result('backup'));
     expect((await callWithFallback(base)).label).toBe('backup');
-    expect(state.releases).toHaveLength(2);
+    expect(state.releases).toHaveLength(4);
     for (const release of state.releases) expect(release).toHaveBeenCalledTimes(1);
   });
 
@@ -133,14 +157,21 @@ describe('fallback workload lease integration', () => {
     state.config.HEDGE_DELAY_MS = 5;
     const pending = deferred<AICallResult>();
     state.provider.mockImplementationOnce(() => pending.promise);
-    state.acquire.mockImplementationOnce(async () => permit()).mockResolvedValueOnce(null);
+    state.acquire
+      .mockImplementationOnce(async () => permit())
+      .mockImplementationOnce(async () => permit())
+      .mockImplementationOnce(async () => permit())
+      .mockResolvedValueOnce(null);
     const call = callWithFallback(base);
     await vi.advanceTimersByTimeAsync(10);
     expect(state.provider).toHaveBeenCalledTimes(1);
     expect(state.releases[0]).not.toHaveBeenCalled();
+    expect(state.releases[1]).not.toHaveBeenCalled();
+    expect(state.releases[2]).toHaveBeenCalledTimes(1);
     pending.resolve(result());
     expect((await call).label).toBe('primary');
     expect(state.releases[0]).toHaveBeenCalledTimes(1);
+    expect(state.releases[1]).toHaveBeenCalledTimes(1);
   });
 
   it('does not reserve a hedge slot before the delay', async () => {
@@ -150,7 +181,7 @@ describe('fallback workload lease integration', () => {
     await vi.advanceTimersByTimeAsync(0);
     await call;
     await vi.advanceTimersByTimeAsync(200);
-    expect(state.acquire).toHaveBeenCalledTimes(1);
+    expect(state.acquire).toHaveBeenCalledTimes(2);
     expect(state.provider).toHaveBeenCalledTimes(1);
   });
 
@@ -161,7 +192,7 @@ describe('fallback workload lease integration', () => {
     const outcome = callWithFallback(base).catch(err => err as Error);
     await vi.advanceTimersByTimeAsync(10);
     expect(await outcome).toBeInstanceOf(Error);
-    expect(state.releases).toHaveLength(2);
+    expect(state.releases).toHaveLength(4);
     for (const release of state.releases) expect(release).toHaveBeenCalledTimes(1);
   });
 
@@ -176,10 +207,12 @@ describe('fallback workload lease integration', () => {
     expect((await call).label).toBe('hedge');
     expect(state.provider.mock.calls[0]![2].signal.aborted).toBe(true);
     expect(state.releases[0]).not.toHaveBeenCalled();
-    expect(state.releases[1]).toHaveBeenCalledTimes(1);
+    expect(state.releases[1]).not.toHaveBeenCalled();
+    expect(state.releases[3]).toHaveBeenCalledTimes(1);
     loser.resolve(result());
     await vi.advanceTimersByTimeAsync(0);
     expect(state.releases[0]).toHaveBeenCalledTimes(1);
+    expect(state.releases[1]).toHaveBeenCalledTimes(1);
   });
 
   it('releases a delayed hedge admission if the primary has already won', async () => {
@@ -188,7 +221,10 @@ describe('fallback workload lease integration', () => {
     const primary = deferred<AICallResult>();
     const admission = deferred<ReturnType<typeof permit>>();
     state.provider.mockImplementationOnce(() => primary.promise);
-    state.acquire.mockImplementationOnce(async () => permit()).mockImplementationOnce(() => admission.promise);
+    state.acquire
+      .mockImplementationOnce(async () => permit())
+      .mockImplementationOnce(async () => permit())
+      .mockImplementationOnce(() => admission.promise);
     const call = callWithFallback(base);
     await vi.advanceTimersByTimeAsync(10);
     primary.resolve(result());
@@ -196,17 +232,23 @@ describe('fallback workload lease integration', () => {
     admission.resolve(permit());
     await vi.advanceTimersByTimeAsync(0);
     expect(state.provider).toHaveBeenCalledTimes(1);
-    expect(state.releases[1]).toHaveBeenCalledTimes(1);
+    expect(state.releases).toHaveLength(4);
+    expect(state.releases[2]).toHaveBeenCalledTimes(1);
+    expect(state.releases[3]).toHaveBeenCalledTimes(1);
   });
 
   it('retains background classification during the bounded in-flight retry', async () => {
-    state.acquire.mockResolvedValueOnce(null).mockImplementationOnce(async () => permit());
+    state.acquire.mockResolvedValueOnce(null);
     const call = runWithAiWorkload('background', () => callWithFallback({ ...base, waitIfCooling: true }));
     await vi.advanceTimersByTimeAsync(3100);
     await call;
-    expect(state.acquire.mock.calls.map(args => args[1].workload)).toEqual(['background', 'background']);
+    expect(state.acquire.mock.calls.map(args => args[1].workload)).toEqual([
+      'background', 'background', 'background',
+    ]);
     expect(state.provider).toHaveBeenCalledTimes(1);
+    expect(state.releases).toHaveLength(2);
     expect(state.releases[0]).toHaveBeenCalledTimes(1);
+    expect(state.releases[1]).toHaveBeenCalledTimes(1);
   });
 
   it('starts the timeout before the provider account queue can delay the request', async () => {
@@ -216,6 +258,25 @@ describe('fallback workload lease integration', () => {
     await vi.advanceTimersByTimeAsync(1001);
     expect(await outcome).toMatchObject({ name: 'TimeoutError' });
     expect(state.provider.mock.calls[0]![2].signal.aborted).toBe(true);
+    expect(state.releases[0]).toHaveBeenCalledTimes(1);
+    expect(state.releases[1]).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not start a provider when account admission is at its cap', async () => {
+    state.acquire.mockResolvedValueOnce(null);
+    await expect(callWithFallback(base)).rejects.toThrow('All labels exhausted');
+    expect(state.provider).not.toHaveBeenCalled();
+    expect(state.counter).toHaveBeenCalledWith('llm_account_cap_skipped_total', { label: 'primary' });
+    expect(state.releases).toHaveLength(0);
+  });
+
+  it('releases the account lease when model admission is denied', async () => {
+    state.acquire
+      .mockImplementationOnce(async () => permit())
+      .mockResolvedValueOnce(null);
+    await expect(callWithFallback(base)).rejects.toThrow('All labels exhausted');
+    expect(state.provider).not.toHaveBeenCalled();
+    expect(state.releases).toHaveLength(1);
     expect(state.releases[0]).toHaveBeenCalledTimes(1);
   });
 });

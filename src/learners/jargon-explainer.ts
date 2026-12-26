@@ -1,6 +1,7 @@
 import { callWithFallback } from '../ai/fallback.js';
 import { loadCachedPrompt } from '../shared/config.js';
 import { logger } from '../shared/logger.js';
+import { logTextMeta } from '../shared/log-text.js';
 import {
   queryJargon,
   searchJargons,
@@ -78,7 +79,7 @@ export async function inferJargonMeaning(
       no_info: obj['no_info'] === true,
     };
   } catch (err) {
-    logger.debug({ err, content: entry.content }, 'jargon inference failed');
+    logger.debug({ err, ...logTextMeta(entry.content, 80) }, 'jargon inference failed');
     return { meaning: '', no_info: true };
   }
 }

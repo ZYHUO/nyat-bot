@@ -21,7 +21,7 @@ const redisMock = {
 };
 
 const { incrCounterMock } = vi.hoisted(() => ({ incrCounterMock: vi.fn() }));
-vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: incrCounterMock }));
+vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: incrCounterMock, observeHistogram: vi.fn() }));
 vi.mock('../../../src/db/redis.js', () => ({ getRedis: () => redisMock }));
 vi.mock('../../../src/shared/logger.js', () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 

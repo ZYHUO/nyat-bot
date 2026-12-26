@@ -38,3 +38,15 @@ export function sanitizeContentDirection(raw: string, quoteMessageId?: number): 
   if (!/禁止复读/.test(s)) s = `${s} 禁止复读自己上一句。`;
   return s;
 }
+
+/** Keep task guidance as one data line so it cannot create prompt sections or role headers. */
+export function sanitizePromptGuidance(raw: string, maxLength = 2000): string {
+  return String(raw || '')
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
+    .replace(/<\|/g, '‹｜').replace(/\|>/g, '｜›')
+    .replace(/(^|\s)#{1,6}(?=\s)/g, '$1')
+    .replace(/(^|[\s>*_`-])(?:#{1,6}\s*)?(system|assistant|developer|user)\s*[:：]/gi, (_match, boundary: string, role: string) => `${boundary}${role}：`)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLength);
+}

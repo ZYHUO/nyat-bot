@@ -32,6 +32,17 @@ const NEW_COUNTERS: Array<{ name: string; where: string }> = [
   { name: 'answered_legacy_format_total', where: 'round 38 账本打点' },
   { name: 'llm_inflight_cap_skipped_total', where: 'round 198 在飞上限' },
   { name: 'llm_short_cooldown_total', where: 'round 182 冷却分级' },
+  { name: 'llm_call_budget_total', where: 'S06 逻辑调用总预算' },
+  { name: 'llm_fallback_winner_total', where: 'S06 fallback 胜出统计' },
+  { name: 'llm_hedge_started_total', where: 'S06 hedge 胜出统计' },
+  { name: 'llm_hedge_winner_total', where: 'S06 hedge 胜出统计' },
+  { name: 'llm_hedge_loser_discarded_total', where: 'S06 hedge 败者丢弃统计' },
+  { name: 'recent_snapshot_reads_total', where: 'S04 request-scoped recent 快照' },
+  { name: 'recent_snapshot_hits_total', where: 'S04 request-scoped recent 快照' },
+  { name: 'codeact_deadline_exceeded_total', where: 'S03 CodeAct deadline 降级' },
+  { name: 'codeact_timeout_recovery_total', where: 'S03 超时 checkpoint 续跑' },
+  { name: 'send_guard_rejected_total', where: 'S07 发送前 guard 拒绝 reason' },
+  { name: 'send_guard_llm_total', where: 'S07 LLM guard 结果分型' },
 ];
 
 describe('新计数器都真的会导出', () => {

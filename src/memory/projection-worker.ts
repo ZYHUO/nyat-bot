@@ -53,7 +53,13 @@ export async function drainMemoryProjections(adapter: MemoryProjectionAdapter, b
       const completed = completeMemoryProjection(job, current => {
         if (current.tombstone) {
           const ids = getDb().prepare('SELECT projection_id FROM memory_projection_jobs WHERE source_id=?').all(current.source_id) as Array<{ projection_id: string }>;
-          deleteLexical(getDb(), [current.legacy_id, ...ids.map(row => row.projection_id)]);
+          const forgottenIds = [current.legacy_id, ...ids.map(row => row.projection_id)];
+          const db = getDb();
+          deleteLexical(db, forgottenIds);
+          for (let offset = 0; offset < forgottenIds.length; offset += 100) {
+            const chunk = forgottenIds.slice(offset, offset + 100);
+            db.prepare(`DELETE FROM memory_meta WHERE chroma_id IN (${chunk.map(() => '?').join(',')})`).run(...chunk);
+          }
         } else {
           // FTS is a durable projection even if its read feature is off today.
           upsertLexical(getDb(), job.projection_id, current.chat_id, current.text_body);

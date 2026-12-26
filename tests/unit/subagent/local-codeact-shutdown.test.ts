@@ -95,7 +95,7 @@ describe('CodeAct fallback shutdown composition', () => {
     await expect(enqueueCodeActJob(task('after'))).rejects.toThrow('codeact_draining');
     await Promise.resolve(); expect(f.queueClose).not.toHaveBeenCalled(); expect(f.persist).toHaveBeenCalledOnce();
     persisted.resolve(); await producing; await closing;
-    expect(f.add).toHaveBeenCalledWith('codeact', expect.objectContaining({ id: 'before' }), { jobId: 'codeact-before' });
+    expect(f.add).toHaveBeenCalledWith('codeact', expect.objectContaining({ id: 'before' }), { jobId: 'codeact-before', priority: 0 });
     expect(f.queueClose).toHaveBeenCalledOnce();
   });
 
@@ -108,7 +108,7 @@ describe('CodeAct fallback shutdown composition', () => {
     local.enqueue(task('running')); await started.promise;
     const closing = closeCodeActWorker(); finishSegment.resolve(); await closing;
     expect(f.add).toHaveBeenCalledWith('codeact', expect.objectContaining({ id: 'continued' }), {
-      jobId: 'codeact-continued-seg2', attempts: 1,
+      jobId: 'codeact-continued-seg2', attempts: 1, priority: 0,
     });
     await expect(enqueueResumeCodeActJob(task('too-late'))).rejects.toThrow('codeact_draining');
     expect(run).toHaveBeenCalledOnce();

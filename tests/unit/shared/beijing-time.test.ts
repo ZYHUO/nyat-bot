@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { beijingHour, dayPeriod, festivalHint, formatBeijingNowLine } from '../../../src/shared/beijing-time.js';
+import { execFileSync } from 'node:child_process';
+import {
+  beijingClock, beijingDateKey, beijingDayStartSec, beijingHour, dayPeriod,
+  festivalHint, formatBeijingClock, formatBeijingNowLine, formatBeijingTimestamp,
+} from '../../../src/shared/beijing-time.js';
 
 describe('beijing-time', () => {
   it('maps UTC morning to Beijing afternoon/evening when offset +8', () => {
@@ -55,5 +59,50 @@ describe('festivalHint（节日环境感知）', () => {
 
   it('formatBeijingNowLine 整合节日提示', () => {
     expect(formatBeijingNowLine(new Date('2026-08-19T12:00:00.000Z'))).toMatch(/今天是七夕/);
+  });
+});
+
+
+describe('beijing date/clock helpers (host-TZ independent)', () => {
+  it('beijingDateKey crosses midnight at UTC+8, not UTC', () => {
+    expect(beijingDateKey(new Date('2026-12-25T15:59:00.000Z'))).toBe('2026-12-25');
+    expect(beijingDateKey(new Date('2026-12-25T16:03:00.000Z'))).toBe('2026-12-26');
+    expect(beijingDateKey(new Date('2026-12-24T16:10:00.000Z'))).toBe('2026-12-25');
+  });
+
+  it('beijingClock returns Beijing components and weekday', () => {
+    // 2026-12-25 是周五（UTC 2026-12-25 也是周五，但 23:59 北京时间时 UTC 还在 15:59）
+    const clock = beijingClock(new Date('2026-12-25T15:59:00.000Z'));
+    expect(clock).toMatchObject({ y: 2026, m: 12, d: 25, hour: 23, minute: 59, dow: 5 });
+    // 2026-12-26 00:03 北京 = 周六
+    expect(beijingClock(new Date('2026-12-25T16:03:00.000Z'))).toMatchObject({
+      y: 2026, m: 12, d: 26, hour: 0, minute: 3, dow: 6,
+    });
+  });
+
+  it('beijingDayStartSec is 00:00 Beijing = 16:00 UTC previous day', () => {
+    const start = beijingDayStartSec(new Date('2026-12-25T15:59:00.000Z'));
+    expect(start).toBe(Date.UTC(2026, 11, 24, 16, 0, 0) / 1000);
+    expect(new Date(start * 1000).toISOString()).toBe('2026-12-24T16:00:00.000Z');
+  });
+
+  it('formats Beijing timestamps and clocks', () => {
+    const ts = Math.floor(new Date('2026-12-25T16:03:00.000Z').getTime() / 1000);
+    expect(formatBeijingTimestamp(ts)).toBe('12-26 00:03');
+    expect(formatBeijingClock(ts)).toBe('00:03');
+  });
+
+  it('produces identical results under TZ=UTC and TZ=Asia/Shanghai', () => {
+    const probe = [
+      "import { beijingDateKey, beijingClock, formatBeijingTimestamp } from './src/shared/beijing-time.ts';",
+      "const t = new Date('2026-12-25T16:03:00.000Z');",
+      "console.log(JSON.stringify({ date: beijingDateKey(t), clock: beijingClock(t), fmt: formatBeijingTimestamp(Math.floor(t.getTime() / 1000)) }));",
+    ].join('\n');
+    const run = (tz: string): string => execFileSync(process.execPath, ['--import', 'tsx', '-e', probe], {
+      cwd: process.cwd(),
+      env: { ...process.env, TZ: tz },
+      encoding: 'utf-8',
+    }).trim();
+    expect(run('UTC')).toBe(run('Asia/Shanghai'));
   });
 });

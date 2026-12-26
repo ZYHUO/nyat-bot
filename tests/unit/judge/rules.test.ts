@@ -1,19 +1,7 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect } from "vitest";
 import { evaluateRules, isActiveConv } from "../../../src/pipeline/judge/rules.js";
 import type { RuleContext } from "../../../src/pipeline/judge/rules.js";
 import type { FormattedMessage } from "../../../src/shared/types.js";
-
-vi.mock("../../../src/env.js", () => {
-  // 2026-09-21：JUDGE_PROACTIVE_RATE / MIN_INTERVAL_SEC / MIN_RECENT_MSGS 三个
-  // 参数已删除（随机主动插话机制整个删掉了，见 rules.ts 的"全部删除"注释）。
-  // 留着 ENABLED —— 它仍门控 lastBotReplyAt / recentHumanMsgCount 的预计算。
-  const envValues: Record<string, unknown> = {
-    JUDGE_PROACTIVE_ENABLED: false,
-  };
-  return { env: () => envValues, _testEnvValues: envValues };
-});
-
-const { _testEnvValues: envValues } = await import("../../../src/env.js") as unknown as { _testEnvValues: Record<string, unknown> };
 
 function makeMsg(overrides: Partial<FormattedMessage> = {}): FormattedMessage {
   return {
@@ -542,23 +530,13 @@ describe("L0 Rules — Proactive Engagement (Stage B)", () => {
     });
   }
 
-  it("hot chat always falls through to Heart LLM (no probability skip, no proactive RNG)", () => {
-    // 纯 LLM 驱动 (2026-08-06)：hot_chat 概率跳过和 JUDGE_PROACTIVE 随机全部删除。
-    // 热群消息统一 fallthrough，由 Heart LLM 决定该不该插话。
-    envValues['JUDGE_PROACTIVE_ENABLED'] = false;
+  it("hot chat always falls through (no probability skip, no proactive RNG)", () => {
+    // 纯 LLM 驱动 (2026-08-06)：hot_chat 概率跳过和随机主动插话全部删除。
+    // 热群消息统一 fallthrough，由 Meta/Heart LLM 决定该不该插话。
     expect(evaluateRules(hotCtx())).toBeNull();
-
-    envValues['JUDGE_PROACTIVE_ENABLED'] = true;
-    expect(evaluateRules(hotCtx({
-      lastBotReplyAt: Date.now() - 60_000,
-    }))).toBeNull();
-    expect(evaluateRules(hotCtx({
-      lastBotReplyAt: Date.now() - 700_000,
-    }))).toBeNull();
-    expect(evaluateRules(hotCtx({
-      lastBotReplyAt: Date.now() - 700_000,
-      recentHumanMsgCount: 2,
-    }))).toBeNull();
+    expect(evaluateRules(hotCtx({ lastBotReplyAt: Date.now() - 60_000 }))).toBeNull();
+    expect(evaluateRules(hotCtx({ lastBotReplyAt: Date.now() - 700_000 }))).toBeNull();
+    expect(evaluateRules(hotCtx({ lastBotReplyAt: Date.now() - 700_000, recentHumanMsgCount: 2 }))).toBeNull();
   });
 });
 

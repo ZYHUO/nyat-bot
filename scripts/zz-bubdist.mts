@@ -1,6 +1,6 @@
 import 'dotenv/config';
 const { getRecent } = await import('/root/xxb-ts/src/pipeline/context/manager.js');
-const msgs = await getRecent(-1002450361141, 400);
+const msgs = await getRecent(-1001000000011, 400);
 const botLens: number[] = [], humanLens: number[] = [];
 for (const m of msgs) {
   const t = (m.textContent || '').trim();

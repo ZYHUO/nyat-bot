@@ -8,6 +8,14 @@ const recordGateContinue = vi.fn(async () => undefined);
 const recordUserMessage = vi.fn(async () => undefined);
 const recordGateNoAction = vi.fn(async () => undefined);
 const scheduleMetaDeferReeval = vi.fn(async () => true);
+const envBase = {
+  TIMING_GATE_ENABLED: true,
+  META_SUBAGENT_ENABLED: true,
+  TIMING_WAIT_MIN_SEC: 5,
+  META_DEFER_ENABLED: true,
+  META_TIMING_DECISION_OWNER_ENABLED: false,
+  TURN_GATE_DEFER_MAX_REPLAYS: 1,
+};
 
 vi.mock('../../../src/pipeline/timing/gate.js', () => ({
   runTimingGate: (...args: unknown[]) => runTimingGate(...args),
@@ -27,16 +35,7 @@ vi.mock('../../../src/pipeline/timing/state-store.js', () => ({
 vi.mock('../../../src/meta/defer.js', () => ({
   scheduleMetaDeferReeval: (...args: unknown[]) => scheduleMetaDeferReeval(...args),
 }));
-vi.mock('../../../src/env.js', () => {
-  const base = {
-    TIMING_GATE_ENABLED: true,
-    META_SUBAGENT_ENABLED: true,
-    TIMING_WAIT_MIN_SEC: 5,
-    META_DEFER_ENABLED: true,
-    TURN_GATE_DEFER_MAX_REPLAYS: 1,
-  };
-  return { env: () => base };
-});
+vi.mock('../../../src/env.js', () => ({ env: () => envBase }));
 vi.mock('../../../src/bot/bot.js', () => ({
   getBotUid: () => 1,
   getBotDisplayName: () => '啾咪囝',
@@ -58,8 +57,10 @@ vi.mock('../../../src/shared/config.js', () => ({
 describe('evaluateMetaTiming', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    runTimingGate.mockReset();
     isChatSuppressed.mockResolvedValue(false);
     scheduleMetaDeferReeval.mockResolvedValue(true);
+    envBase.META_TIMING_DECISION_OWNER_ENABLED = false;
   });
 
   const fm = {
@@ -185,6 +186,26 @@ describe('evaluateMetaTiming', () => {
     expect(r.verdict).toBe('allow');
     expect(r.reason).toContain('defer_exhausted:');
   });
+  it('decision-owner mode admits fresh passive input without a pre-Attention veto', async () => {
+    envBase.META_TIMING_DECISION_OWNER_ENABLED = true;
+    runTimingGate.mockResolvedValueOnce({ action: 'no_action', reason: 'quiet' });
+    const { evaluateMetaTiming } = await import('../../../src/meta/timing-adapter.js');
+    const result = await evaluateMetaTiming({ chatId: -1001, formatted: fm, isDirect: false, layer: 'L1' });
+    expect(result).toEqual({ verdict: 'allow', reason: 'dispatch_gate_owns_decision' });
+    expect(runTimingGate).not.toHaveBeenCalled();
+    expect(recordUserMessage).toHaveBeenCalledWith(-1001);
+  });
+
+  it('decision-owner mode never re-adjudicates an expired wait', async () => {
+    envBase.META_TIMING_DECISION_OWNER_ENABLED = true;
+    runTimingGate.mockResolvedValueOnce({ action: 'wait', reason: 'still busy', waitSec: 8 });
+    const { evaluateMetaTiming } = await import('../../../src/meta/timing-adapter.js');
+    const result = await evaluateMetaTiming({ chatId: -1001, formatted: fm, isDirect: true, layer: 'L0', waitResume: true });
+    expect(result).toEqual({ verdict: 'allow', reason: 'dispatch_gate_owns_decision' });
+    expect(runTimingGate).not.toHaveBeenCalled();
+    expect(recordUserMessage).not.toHaveBeenCalled();
+  });
+
   it('expired L0 wait rechecks timing and does not use the direct bypass', async () => {
     runTimingGate.mockResolvedValueOnce({ action: 'wait', reason: 'still busy', waitSec: 8 });
     const { evaluateMetaTiming } = await import('../../../src/meta/timing-adapter.js');

@@ -56,7 +56,6 @@ describe('unified tick activation boundaries', () => {
     vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-14T14:00:00Z'));
     vi.clearAllMocks(); store.clear();
     config.PROACTIVE_ACTIVATED_AT_SEC = Math.floor(Date.now() / 1000) - 24 * 3600;
-    config.META_SUBAGENT_ENABLED = false;
     config.MEMORY_SENSITIVE_CHAT_IDS = [];
     config.RSS_MONITOR_ENABLED = false;
     config.UNIFIED_TICK_ABSENT_USERS_ENABLED = false;
@@ -133,11 +132,8 @@ describe('unified tick activation boundaries', () => {
     expect(send).not.toHaveBeenCalled(); expect(persona).not.toHaveBeenCalled();
   });
 
-  it('requires the Meta worker for self play, while allowing it when the worker and owner activation are present', async () => {
+  it('dispatches self play through the always-on CodeAct worker', async () => {
     call.mockResolvedValue({ content: '{"action":"self_play","idea":"学习","plan":["阅读"],"reason":"test"}' });
-    await runUnifiedTick();
-    expect(enqueue).not.toHaveBeenCalled();
-    config.META_SUBAGENT_ENABLED = true;
     await runUnifiedTick();
     expect(enqueue).toHaveBeenCalledTimes(1);
     expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ chatId: 42, status: 'queued' }));

@@ -16,6 +16,7 @@
 import { getRedis } from '../db/redis.js';
 import { env } from '../env.js';
 import { logger } from '../shared/logger.js';
+import { logTextMeta } from '../shared/log-text.js';
 import { XMLParser } from 'fast-xml-parser';
 import { StreamingSender } from '../bot/sender/streaming.js';
 import { callWithFallback } from '../ai/fallback.js';
@@ -294,7 +295,7 @@ export async function runRssMonitor(): Promise<void> {
           try {
             await sender.sendDirect(feed.chatId, message);
             logger.info(
-              { chatId: feed.chatId, title: item.title.slice(0, 60) },
+              { chatId: feed.chatId, ...logTextMeta(item.title, 60) },
               'RSS: auto-posted to chat',
             );
           } catch (err) {

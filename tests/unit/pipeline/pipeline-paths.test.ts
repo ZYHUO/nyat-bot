@@ -116,7 +116,7 @@ vi.mock("../../../src/bot/sender/telegram.js", () => ({
 
 vi.mock("../../../src/bot/bot.js", () => ({
   getBotUid: (...args: unknown[]) => mockGetBotUid(...args),
-  getBotIdentity: () => ({ uid: 9999, username: 'hunhebi_bot', displayName: '啾咪囝', nicknames: ['啾咪囝', '啾咪'] }),
+  getBotIdentity: () => ({ uid: 9999, username: 'example_nyat_bot', displayName: '啾咪囝', nicknames: ['啾咪囝', '啾咪'] }),
   getBotDisplayName: () => '啾咪囝',
 }));
 

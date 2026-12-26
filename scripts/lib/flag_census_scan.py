@@ -1,5 +1,6 @@
-"""Cached, text-only equivalent of the flag census's six grep reader scans."""
+"""Cached, text-only equivalent of the flag census's seven grep reader scans."""
 from pathlib import Path
+from typing import Dict, List, Optional, Tuple, Union
 import os
 import re
 
@@ -8,7 +9,7 @@ ROOTS = ('src', 'scripts', 'packages', 'tests')
 SUFFIXES = ('.ts', '.mts', '.js')
 
 
-def reader_patterns(name: str) -> dict[str, tuple[str, tuple[str, ...]]]:
+def reader_patterns(name: str) -> Dict[str, Tuple[str, Tuple[str, ...]]]:
     """Keep the original patterns, including process.env's prefix bracket read.
 
     These are static text matches, not a TypeScript parser: comments and strings
@@ -18,6 +19,11 @@ def reader_patterns(name: str) -> dict[str, tuple[str, tuple[str, ...]]]:
         'env_getter': (rf'env\(\)\.{name}\b', ('src',)),
         'destructured': (rf'\b(e|ev|env0|e0|cfg)\.{name}\b', ('src',)),
         'env_shim': (rf'envShim\(\)\.{name}\b', ('src',)),
+        'config_mediated': (
+            rf"\b(config|cfg|opts|current|settings)\.{name}\b"
+            rf"|\b(config|cfg|opts|current|settings)\[\s*[\"']{name}[\"']\s*\]",
+            ('src',),
+        ),
         'bare_word': (rf'\b{name}\b', ('src', 'scripts', 'packages')),
         'process_env': (rf'process\.env\.{name}\b|process\.env\[.{{0,4}}{name}', ('src', 'scripts')),
         'tests': (rf'\b{name}\b', ('tests',)),
@@ -36,9 +42,9 @@ class ReaderIndex:
     Sorted POSIX paths make Windows and Linux output independent of walk order.
     Like grep -r, do not follow symlinks encountered inside a source tree.
     """
-    def __init__(self, root: str | Path = '.'):
+    def __init__(self, root: Union[str, Path] = '.'):
         base = Path(root)
-        self.files: list[tuple[str, str]] = []
+        self.files = []  # type: List[Tuple[str, str]]
         for tree in ROOTS:
             for directory, dirs, names in os.walk(base / tree, followlinks=False):
                 dirs[:] = sorted(d for d in dirs if not (Path(directory) / d).is_symlink())
@@ -50,14 +56,14 @@ class ReaderIndex:
                     self.files.append((relative, path.read_bytes().decode('utf-8', errors='surrogateescape')))
         self.files.sort(key=lambda entry: entry[0])
 
-    def hits(self, pattern: str, paths: tuple[str, ...],
-             candidates: list[tuple[str, str]] | None = None) -> list[str]:
+    def hits(self, pattern: str, paths: Tuple[str, ...],
+             candidates: Optional[List[Tuple[str, str]]] = None) -> List[str]:
         expression = re.compile(pattern)
         prefixes = tuple(path.rstrip('/\\') + '/' for path in paths)
         files = self.files if candidates is None else candidates
         return [path for path, text in files if path.startswith(prefixes) and expression.search(text)]
 
-    def readers_of(self, name: str) -> dict[str, list[str]]:
+    def readers_of(self, name: str) -> Dict[str, List[str]]:
         # Every original expression contains the literal schema key. This cheap
         # prefilter cannot discard a match (including the bracket prefix case),
         # and avoids six regex scans through thousands of unrelated files.

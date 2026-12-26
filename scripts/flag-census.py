@@ -12,6 +12,7 @@ import os
 import re
 import tempfile
 from collections import defaultdict
+from typing import Dict, List
 from lib.flag_census_scan import ReaderIndex
 
 SRC = 'src/env.ts'
@@ -38,9 +39,9 @@ SECTION_ORDER = [
 ]
 
 
-def parse_section(path: str, section: str) -> list[dict]:
+def parse_section(path: str, section: str) -> List[dict]:
     lines = open(path, encoding='utf8').read().split('\n')
-    out: list[dict] = []
+    out = []  # type: List[dict]
     i = 0
     while i < len(lines):
         m = re.match(r'^  ([A-Z][A-Z0-9_]+):\s*(.+?),?\s*$', lines[i])
@@ -82,7 +83,7 @@ def parse_section(path: str, section: str) -> list[dict]:
 #
 # 改成 glob `src/env-sections/*.ts`（排除 `_shared.ts`，那是共用 helper 不是段），
 # 新段文件一落地就被统计到。SECTION_ORDER 只留作**输出排序**用途。
-flags: list[dict] = []
+flags = []  # type: List[dict]
 _discovered = sorted(path.replace('\\', '/') for path in glob.glob('src/env-sections/*.ts'))
 for path in _discovered:
     sec = os.path.basename(path)[:-3]      # .ts
@@ -145,16 +146,14 @@ envmap = {k: mask(k, v) for k, v in envmap.items()}
 reader_index = ReaderIndex()
 
 
-# 读取形态。**五种都要算**——2026-09-21 我据这份清单写过"三个 CORE_* 旗标全是假开关"，
-# 其中两个其实是接好的（state.ts 用 `e.CORE_BELIEF_VIEW_ENABLED`，loop.ts 用
-# `envShim().CORE_PERMISSION_GATE_ENABLED`）。第一版只 grep `env().FLAG`，幸亏
-# bare_word 那一列把它们捞回来了；但叙述还是写错了。现在把 `e.FLAG` / `envShim().FLAG`
-# 显式列出来，不靠运气。
-def readers_of(name: str) -> dict[str, list[str]]:
+# 读取形态。**五种都要算**——别名（`const e = env(); e.FLAG`）和 env shim
+# 都是真实读者；第一版只 grep `env().FLAG` 会把它们误判成死旗标。
+# 现在把 `e.FLAG` / `envShim().FLAG` 显式列出来，不靠运气。
+def readers_of(name: str) -> Dict[str, List[str]]:
     return reader_index.readers_of(name)
 
 
-usage: dict[str, dict[str, list[str]]] = {}
+usage = {}  # type: Dict[str, Dict[str, List[str]]]
 for f in flags:
     usage[f['name']] = readers_of(f['name'])
 
@@ -178,10 +177,10 @@ for f in flags:
     else:
         state = f"={envval}" if envval is not None else f"默认 {f['default']}"
     u = usage[n]
-    # 活读者 = 四种读取形态的并集
-    readers = sorted(set(u['env_getter']) | set(u['destructured']) | set(u['env_shim']))
+    # 活读者 = 五种读取形态的并集（含经 config/cfg/opts/current/settings 的间接读取）
+    readers = sorted(set(u['env_getter']) | set(u['destructured']) | set(u['env_shim']) | set(u['config_mediated']))
     any_word = bool(u['bare_word']) or bool(u['process_env'])
-    # 死 = src/scripts/packages 里一个字都不出现（四种读法都算过）
+    # 死 = src/scripts/packages 里一个字都不出现（五种读法都算过）
     dead = not any_word
     # 只被测试 mock、src 不读 = 假开关（测试以为关着它，其实什么都没发生）
     phantom = (not any_word) and bool(u['tests'])
@@ -222,7 +221,7 @@ summary = {
 out = []
 out.append('# Flag census — 全量旗标清单\n')
 out.append('生成方式：`python3 scripts/flag-census.py`（纯静态：逐段读 `src/env-sections/*.ts` 的注释与默认值 '
-           '+ 指定来源文件值 + 缓存源码文本的六类正则扫描）。只写清单产物，不读取数据库、进程环境或运行时配置覆盖。\n')
+           '+ 指定来源文件值 + 缓存源码文本的七类正则扫描）。只写清单产物，不读取数据库、进程环境或运行时配置覆盖。\n')
 source_label = '公开模板' if source['kind'] == 'public_template' else '显式指定文件'
 out.append(f"配置来源：{source_label} {json.dumps(source['file'], ensure_ascii=False)}。"
            '默认使用 .env.example；本地运维可用 --env-file 指定其他文件。'
@@ -274,13 +273,14 @@ for k, v in summary.items():
 out.append('')
 out.append(f'**{summary["bool_flags"]} 个布尔旗标里，来源文件与 schema 默认值合计启用 {summary["on_in_source"]} 个。** '
            '这是可重复生成的静态清单，不能证明运行中的服务已启用这些功能。\n')
-out.append('`readers` 列 = src/ 里 `env().<FLAG>` 出现的文件。`解构` 列 = 只在那里以 '
+out.append('`readers` 列 = src/ 里 `env().<FLAG>`、别名解构、`envShim()` 或经 '
+           '`config/cfg/opts/current/settings` 读取出现的文件。`解构` 列 = 只在那里以 '
            '`const { FLAG } = env()` 之类形式出现的位置。**空 = 没人读**（要么是给脚本/'
            '外部进程读的 `process.env` 旗标，要么是死旗标）。\n')
 
 out.append('## 🔴 死旗标：来源启用，但代码里一个字都没有（%d 个）\n' % len(dead_on))
 out.append('这些是"以为在跑"的开关。判定要求 src/ + scripts/ + packages/ 全无命中'
-           '（`env().FLAG` / 解构 / `process.env.FLAG` 三种读法都算过）。\n')
+           '（`env().FLAG` / 解构 / envShim / config 间接读取 / `process.env.FLAG` 都算过）。\n')
 out.append('| flag | 段 | 来源值 | 注释怎么说 | tests/ 里有吗 |')
 out.append('|---|---|---|---|---|')
 for r in sorted(dead_on, key=lambda x: x['name']):
@@ -290,13 +290,9 @@ for r in sorted(dead_on, key=lambda x: x['name']):
 
 out.append('\n## 🟡 假开关：只被测试 mock，src/ 不读（%d 个）\n' % len(phantom))
 out.append('比死旗标更坏——测试把它们当闸门 mock，于是"关着它"的断言其实什么都没验证。\n')
-out.append('⚠️ 2026-09-21 更正：我曾据这份清单写过"CORE_BELIEF_VIEW_ENABLED / '
-           'CORE_BLACKBOARD_ENABLED / CORE_PERMISSION_GATE_ENABLED 三个全是假开关，'
-           'src/core/ 那一套无条件跑着"。**前两个说法错了**——BELIEF_VIEW 在 '
-           'src/core/state.ts:49 被读（`e.CORE_BELIEF_VIEW_ENABLED`），PERMISSION_GATE 在 '
-           'src/core/loop.ts:292 被读（`envShim().CORE_PERMISSION_GATE_ENABLED`）。'
-           '只有 BLACKBOARD 是真的没人读。教训：读法不止 `env().FLAG` 一种，'
-           '而"某一列是空"不等于"没人读"。\n')
+out.append('⚠️ 读法不止 `env().FLAG` 一种，别名和 env shim 都可能是真实读者；'
+           ' Core v2 loop 及其 BELIEF_VIEW / PERMISSION_GATE 专用开关已于 '
+           '2026-12-06 退役，见下方已退役清单。\n')
 out.append('| flag | 段 | 来源值 | 测试里怎么用 |')
 out.append('|---|---|---|---|')
 for r in sorted(phantom, key=lambda x: x['name']):
@@ -349,6 +345,20 @@ out.append('| `GROUNDING_PRESENT_MAX` / `GROUNDING_ASKED_MAX` | **保留并真�
 out.append('| `EXPERIENCE_VERIFY_MIN_SUCCESS` | **保留并真接上**：experience-verify.ts 原来用硬编码默认 2 |')
 out.append('| `TASK_MAX_ROUNDS` | **保留并真接上**：task-store.ts 原来写死 6 |')
 out.append('')
+out.append('### 2026-12-06 Core v2 主循环退役（6 个）')
+out.append('')
+out.append('主循环没有生产调用方；仅删除它私有的状态装配、prompt 组装、快照与 promotion 链。'
+           'belief/drives/skills 及仍有生产读者的黑板、迁移、L2 模块保留。')
+out.append('')
+out.append('| flag | 去向 |')
+out.append('|---|---|')
+out.append('| `CORE_V2_ENABLED` | 删（无生产调用方的 loop 总开关） |')
+out.append('| `CORE_V2_CHAT_IDS` | 删（loop 灰度名单） |')
+out.append('| `CORE_BELIEF_VIEW_ENABLED` | 删（loop 私有 assembleState 读侧开关） |')
+out.append('| `CORE_PERMISSION_GATE_ENABLED` | 删（loop 私有 L2 dry-run/真执行切换） |')
+out.append('| `CORE_BLACKBOARD_OBSERVATIONS_ENABLED` | 删（loop 私有 observation 写入） |')
+out.append('| `BELIEF_VIEW_INJECT_MAX` | 删（loop 私有 prompt 注入预算） |')
+out.append('')
 out.append('### 2026-09-21 第二批退役（14 个，全仓核过无读者）\n')
 out.append('| flag | 去向 |')
 out.append('|---|---|')
@@ -371,12 +381,8 @@ out.append('### 保留但 grep 不到读者的 2 个\n')
 out.append('`TS_WEBHOOK_URL` / `PHP_WEBHOOK_URL` —— **不是死键**：`scripts/cutover.sh` 用 shell 读它们。'
            'census 只 grep .ts/.mts/.js，所以它们出现在"没人读"表里。删它们会弄坏 cutover 脚本。\n')
 out.append('')
-out.append('还没处理的（本轮不动，原因见下）：`CORE_BLACKBOARD_ENABLED` 是唯一真的没人读的 '
-           'CORE_* 旗标——blackboard 是 storage 层，被 agent/cognitive-workspace、'
-           'agency-intent-adapter、core/promote、core/permission/gate 四个模块当存储用了，'
-           '给它加闸门要同时管住读和写，接错会把在跑的东西关掉，所以留着单独一轮。'
-           '（另两个 CORE_BELIEF_VIEW_ENABLED / CORE_PERMISSION_GATE_ENABLED 是**接好的**，'
-           '见上面「假开关」一节的更正。）\n\n'
+out.append('`CORE_BLACKBOARD_ENABLED` 已保留并真接上：cognitive-workspace 与 Agency intent '
+           'adapter 仍使用黑板存储；Core v2 loop 专用开关已单独退役。\n\n'
            '`CODEACT_MAX_TURNS` / `TASK_MAX_ROUNDS` / `VERIFY_*` / `TTS_*` / '
            '`STREAMING_*` / `SEMANTIC_DUP_THRESHOLD` / `GROUNDING_*` / '
            '`JUDGE_PROACTIVE_*` / `EXPERIENCE_VERIFY_MIN_SUCCESS` / `DREAMING_USAGE` '

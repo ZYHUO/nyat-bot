@@ -34,7 +34,7 @@ vi.mock('../../../src/tracking/user-profile.js', () => ({ recordUserMessage: moc
 vi.mock('../../../src/tracking/reply-activity.js', () => ({ recordHumanMessage: vi.fn() }));
 vi.mock('../../../src/tracking/sleep.js', () => ({ isAsleep: async () => false }));
 vi.mock('../../../src/metrics/social-ledger.js', () => ({ recordMessageSeen: vi.fn() }));
-vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn() }));
+vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn(), observeHistogram: vi.fn() }));
 vi.mock('../../../src/subagent/post-task-window.js', () => ({ ingestIncomingPostTask: vi.fn() }));
 vi.mock('../../../src/meta/speaker-burst.js', () => ({ markSpeakerBurst: vi.fn(), shouldForceSameSpeakerL0: async () => false }));
 vi.mock('../../../src/meta/loop.js', () => ({ metaTick: mocks.loop }));
@@ -54,15 +54,7 @@ vi.mock('../../../src/meta/index.js', async () => {
   const flags = await import('../../../src/meta/flags.js');
   return { getAttentionAccumulator: attention.getAttentionAccumulator, isMetaSubagentChat: flags.isMetaSubagentChat };
 });
-vi.mock('../../../src/pipeline/turn/actor.js', () => ({ isTurnActorChat: () => false }));
-vi.mock('../../../src/pipeline/turn/buffer.js', () => ({ appendPending: vi.fn() }));
-vi.mock('../../../src/pipeline/turn/abort-registry.js', () => ({ interruptGeneration: vi.fn() }));
 vi.mock('../../../src/pipeline/turn/focus.js', () => ({ bumpFocus: vi.fn() }));
-vi.mock('../../../src/queue/turn-scheduler.js', () => ({ scheduleTurn: vi.fn() }));
-vi.mock('../../../src/pipeline/turn/obligation-store.js', () => ({
-  saveObligation: vi.fn(), setActiveObligation: vi.fn(), supersedeActiveObligation: vi.fn(),
-  getActiveObligationId: vi.fn(), getObligation: vi.fn(), updateObligationState: vi.fn(),
-}));
 
 import { createOneBotCodec } from '../../../src/platform/onebot.js';
 import { oneBotToCoreUpdate, ingestOneBotMessage } from '../../../src/platform/onebot-ingress.js';
@@ -209,7 +201,8 @@ describe('real OneBot codec to shared Meta ingress', () => {
       expect(detectDirectInteraction(update, { botUid: identity.uid, botUsername: identity.username, botNicknames: identity.nicknames })).toBeNull();
       await ingestChatUpdate(update);
     }
-    expect(attention()).toHaveLength(0); // Heart is off in this fixture; passive messages do not get invented L0.
+    expect(attention()).toHaveLength(1); // One passive input is admitted; the parallel one is paced out.
+    expect(attention().every((item) => item.layer !== 'L0')).toBe(true);
     expect(mocks.enqueue).not.toHaveBeenCalled();
   });
 

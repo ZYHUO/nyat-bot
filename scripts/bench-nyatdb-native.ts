@@ -41,7 +41,7 @@ async function main(): Promise<void> {
   const MSG = Number(process.env.BENCH_MSGS ?? 50_000);
   const N = Number(process.env.BENCH_N ?? 2000);
   const BATCH = Number(process.env.BENCH_BATCH ?? 100);
-  const chatId = -1002767093213;
+  const chatId = -1001000000014;
   const dir = mkdtempSync(join(tmpdir(), 'nyat-s4-'));
 
   console.log(`\n=== Step4 bench msgs=${MSG} lookups=${N} batch=${BATCH} ===\n`);

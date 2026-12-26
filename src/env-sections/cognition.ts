@@ -63,7 +63,6 @@ export const cognitionSection = {
   // executor 循环策略(验证/重试/停止)从静态升级为可进化资产:
   // 注入 prompt + 任务终态计数,成功率 <30% 自动 disable。
   LOOP_POLICY_ENABLED: booleanFromEnv.default(false),
-  LOOP_POLICY_MAX: z.coerce.number().int().min(1).default(5),
   // ── AGI Level 5 Phase 5: 多智能体安全共享 ─────────────────────────────
   // 只有 verified=1(已证实)的经验可跨 bot 共享;未验证/可疑仅本 bot 用。
   EXPERIENCE_SHARE_ENABLED: booleanFromEnv.default(false),

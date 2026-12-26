@@ -8,7 +8,7 @@ import type { LearnerScanResult, JargonEntry } from './types.js';
  * tiers re-run inference with more samples to refine the previously stored
  * meaning, instead of re-inferring repeatedly at the same tier.
  */
-export const JARGON_INFERENCE_THRESHOLDS = [4, 8, 25, 100]; // tunable
+export const JARGON_INFERENCE_THRESHOLDS = [3, 8, 25, 100]; // tunable
 
 /**
  * The highest tier in `thresholds` that `count` has reached, or 0 if none.

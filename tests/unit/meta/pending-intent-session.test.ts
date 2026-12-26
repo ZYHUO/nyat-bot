@@ -12,6 +12,13 @@ const runtime = vi.hoisted(() => ({ db: null as unknown as Database.Database, re
 const waitRuntime = vi.hoisted(() => ({ pending: true, groundingEnabled: false, state: { state: 'RUNNING', waitGeneration: 'current' } }));
 vi.mock('../../../src/pipeline/timing/chat-runtime.js', () => ({ getChatState: async () => waitRuntime.state }));
 vi.mock('../../../src/db/sqlite.js', () => ({ getDb: () => runtime.db }));
+vi.mock('../../../src/bot/sender/text-rights.js', () => ({
+  noteTelegramTextRejection: vi.fn(async () => undefined),
+  clearTelegramTextDenial: vi.fn(async () => undefined),
+  telegramTextDenied: vi.fn(() => false),
+  isTelegramTextDenied: vi.fn(async () => false),
+}));
+
 vi.mock('../../../src/agent/checkpoint.js', () => ({ getAgentTaskIdForChat: async () => runtime.active?.id,
   clearCheckpoint: vi.fn(async () => {}), unregisterAgentChat: vi.fn(async () => {}) }));
 vi.mock('../../../src/agent/interrupts.js', async original => ({ ...await original<typeof import('../../../src/agent/interrupts.js')>(), pushInterrupt: runtime.interrupt }));
@@ -54,15 +61,15 @@ vi.mock('../../../src/meta/answered.js', () => ({
 vi.mock('../../../src/meta/flags.js', () => ({
   isMetaSubagentChat: (...args: unknown[]) => isMetaSubagentChat(...args),
 }));
-vi.mock('../../../src/meta/heart-refractory.js', () => ({
-  shouldSuppressMetaHeartDispatch: (chatId: number) => suppressHeartDispatch(chatId),
+vi.mock('../../../src/meta/passive-refractory.js', () => ({
+  shouldSuppressMetaPassiveDispatch: (chatId: number) => suppressHeartDispatch(chatId),
 }));
 vi.mock('../../../src/bot/bot.js', () => ({
   getBotUid: (chatId?: number) => chatId === -(2 ** 52 + 10) ? 2 ** 52 + 11 : 999001,
 }));
 vi.mock('../../../src/platform/owner-context.js', () => ({
   isConversationOwner: (chatId: number, uid: number) => chatId === -(2 ** 52 + 10)
-    ? uid === 2 ** 52 + 12 : uid === 6251541967,
+    ? uid === 2 ** 52 + 12 : uid === 1000000001,
 }));
 vi.mock('../../../src/shared/master-identity.js', () => ({
   buildMasterIdentityBlock: () => 'synthetic owner identity', masterShortHint: () => 'synthetic owner',
@@ -73,7 +80,7 @@ vi.mock('../../../src/context-engine/index.js', () => ({
 }));
 vi.mock('../../../src/env.js', () => ({
   env: () => ({
-    MASTER_UID: 6251541967, BOT_TOKEN: "12345:synthetic", META_PENDING_INTENT_ENABLED: waitRuntime.pending,
+    MASTER_UID: 1000000001, BOT_TOKEN: "12345:synthetic", META_PENDING_INTENT_ENABLED: waitRuntime.pending,
     GROUNDING_ENABLED: waitRuntime.groundingEnabled,
     META_DIRECT_COALESCE_MS: 0, META_DIRECT_COALESCE_MAX_MS: 2000, META_L0_COALESCE_MS: 0, META_ATTENTION_TOP_N: 30,
     META_USAGE: 'judge',
@@ -116,6 +123,7 @@ describe('real Meta session preserves the pending input owner', () => {
   waitRuntime.pending=enabled;
   if(enabled) input(700,20,7); // Revisions from separate author lanes are deliberately unequal.
   const selected=[input(701,20,7),input(702,21,7)].map(a=>({...a,layer:'L1' as const,reason:'wait_resume:heart:reply',
+   dispatchDecision:{source:'heart' as const,autoDispatch:true},
    payload:{heartBatchTarget:true},waitRecovery:{generation:'current',chatId:-100,threadId:7,accountId:'12345',platform:'telegram' as const}}));
   await runMetaSession(selected,[]);
   expect(enqueueCodeActJob).toHaveBeenCalledOnce();
@@ -133,6 +141,7 @@ describe('real Meta session preserves the pending input owner', () => {
  it('retains a busy WAIT-selected Heart target without fabricating an answered stamp', async () => {
   waitRuntime.pending=false; suppressHeartDispatch.mockResolvedValue(true);
   const a=input(703,20,7); a.layer='L1'; a.reason='wait_resume:heart:reply';
+  a.dispatchDecision={source:'heart',autoDispatch:true};
   a.waitRecovery={generation:'current',chatId:-100,threadId:7,accountId:'12345',platform:'telegram'};
   await runMetaSession([a],[]);
   expect(enqueueCodeActJob).not.toHaveBeenCalled(); expect(markMessageAnswered).not.toHaveBeenCalled();
@@ -159,6 +168,7 @@ describe('real Meta session preserves the pending input owner', () => {
   // The batch was judged after both arrived, under this one fixed revision.
   const selected = [first, second].map((item, index) => ({
    ...item, layer: 'L1' as const, reason: 'heart:reply', pendingIntent: second.pendingIntent,
+   dispatchDecision: { source: 'heart' as const, autoDispatch: true },
    payload: { heartBatchTarget: true, replyTo: { messageId: 91 + index } },
   }));
   await runMetaSession(selected, []);

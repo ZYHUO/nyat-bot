@@ -9,7 +9,7 @@ const f = vi.hoisted(() => ({ db: null as unknown as Database.Database, cfg: {
 } }));
 vi.mock('../../../src/db/sqlite.js', () => ({ getDb: () => f.db }));
 vi.mock('../../../src/env.js', () => ({ env: () => f.cfg }));
-vi.mock('../../../src/shared/logger.js', () => ({ logger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn(), info: vi.fn() } }));
+vi.mock('../../../src/shared/logger.js', () => ({ logger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn(), info: vi.fn(), child: () => ({ debug: vi.fn(), warn: vi.fn(), error: vi.fn(), info: vi.fn() }) } }));
 
 import { createMessageEventIdentity } from '../../../src/shared/event-identity.js';
 import { fromTelegramChatId } from '../../../src/platform/identity.js';
@@ -29,12 +29,15 @@ function message(text = '原始正文', id = 7, edit = 0, received = 1000): Form
 function adapter() { return { embed: vi.fn(async () => [0.1, 0.2]), upsert: vi.fn(async () => {}), remove: vi.fn(async () => {}) }; }
 beforeEach(() => {
   f.db = new Database(':memory:');
+  f.db.exec(readFileSync('migrations/0030_memory_meta.sql', 'utf8'));
+  f.db.exec(readFileSync('migrations/0052_memory_protection.sql', 'utf8'));
   f.db.exec(readFileSync('migrations/0126_memory_projection.sql', 'utf8'));
+  f.db.exec(readFileSync('migrations/0141_memory_dream_delete_indexes.sql', 'utf8'));
   f.db.exec(readFileSync('migrations/0051_memory_fts.sql', 'utf8'));
   f.cfg.MEMORY_PROJECTION_OUTBOX_ENABLED = true; f.cfg.BOT_TOKEN = '12345:synthetic';
   f.cfg.MEMORY_EMBED_MODEL = 'test-model';
 });
-afterEach(() => { f.db.close(); vi.useRealTimers(); });
+afterEach(() => { f.db.close(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('source body authority and replayable vector/FTS projection', () => {
   it('atomically stores source and intent before embedding, and replay is idempotent', async () => {
@@ -143,6 +146,41 @@ describe('source body authority and replayable vector/FTS projection', () => {
     expect(authoritativeMemoryPayload({ ...legacy, mid: '-200_88' })).toBeNull();
     const run = adapter(); await drainMemoryProjections(run);
     expect(run.embed).not.toHaveBeenCalled(); expect(run.remove).toHaveBeenCalledOnce();
+  });
+
+  it('retains sidecars across a failed tombstone projection and prunes them after retry succeeds', async () => {
+    const source = persistMemorySource(chat, message())!;
+    const run = adapter();
+    await drainMemoryProjections(run);
+    // The production vector adapter records this sidecar after upsert.
+    f.db.prepare('INSERT INTO memory_meta(chroma_id,chat_id,created_at,ref_count) VALUES (?,?,?,0)').run(source.legacy_id, chat, 1);
+    expect(f.db.prepare('SELECT COUNT(*) n FROM memory_meta').get()).toEqual({ n: 1 });
+    retractMemorySources([source.legacy_id]);
+
+    run.remove.mockRejectedValueOnce(new Error('qdrant offline'));
+    expect(await drainMemoryProjections(run)).toMatchObject({ claimed: 1, failed: 1 });
+    expect(f.db.prepare('SELECT COUNT(*) n FROM memory_meta').get()).toEqual({ n: 1 });
+    expect(searchLexical(f.db, chat, '原始正文', 5)).toHaveLength(1);
+
+    f.db.prepare('UPDATE memory_projection_jobs SET next_attempt_at=0').run();
+    expect(await drainMemoryProjections(run)).toMatchObject({ claimed: 1, completed: 1 });
+    expect(f.db.prepare('SELECT COUNT(*) n FROM memory_meta').get()).toEqual({ n: 0 });
+    expect(searchLexical(f.db, chat, '原始正文', 5)).toEqual([]);
+  });
+
+  it('uses separate indexed source lookups instead of an OR scan per forgotten id', () => {
+    const prepare = vi.spyOn(f.db, 'prepare');
+    retractMemorySources(['-100_77']);
+    const sql = prepare.mock.calls.map(([statement]) => String(statement));
+    expect(sql.some(statement => statement.includes('WHERE legacy_id=?'))).toBe(true);
+    expect(sql.some(statement => statement.includes('WHERE j.projection_id=?'))).toBe(true);
+    expect(sql.some(statement => statement.includes(' OR j.projection_id='))).toBe(false);
+
+    const plan = f.db.prepare(`EXPLAIN QUERY PLAN SELECT s.* FROM memory_sources s
+      JOIN memory_projection_jobs j ON j.source_id=s.source_id WHERE j.projection_id=?`).all('missing');
+    const detail = plan.map(row => row.detail).join(' ');
+    expect(detail).toContain('COVERING INDEX idx_memory_projection_jobs_projection_id');
+    expect(detail).not.toContain('SCAN s');
   });
 
   it('disabling the write flag cannot bypass source tombstones or use pointer payload text', () => {

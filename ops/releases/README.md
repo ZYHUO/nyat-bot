@@ -30,11 +30,11 @@
 
 ## 运维采用步骤
 
-模板见[控制器配置](config.example.json)、[authority unit](nyatbot.service)、[请求处理 unit](nyatbot-release-control.service)、[timer](nyatbot-release-control.timer) 和[启动恢复 unit](nyatbot-release-recovery.service)。示例不是已安装服务，所有路径、用户名、Node 22 路径和 request_uid 都必须按机器实际情况核对。
+模板见[控制器配置](config.example.json)、[authority unit](nyatbot.service)、[请求处理 unit](nyatbot-release-control.service)、[timer](nyatbot-release-control.timer) 和[启动恢复 unit](nyatbot-release-recovery.service)。示例不是已安装服务，所有路径、用户名、Node 22 路径和 request_uid 都必须按机器实际情况核对。三个 unit 的 Python 入口统一固定为 /opt/nyatbot-python/bin/python3.12，并由 ExecStartPre 运行版本预检；版本不是 3.12 时明确失败，不退回系统 Python。
 
 1. 先停用旧的原目录更新 timer，盘点所有状态写者和角色。旧[更新入口](../../scripts/auto-update.sh)已经改为只调用独立控制器；未安装时失败退出。不要把新旧更新机制并行启用。
 2. 使用专用、非 root、不能读取运行时秘密和状态的构建账号运行[固定提交构建脚本](../../scripts/prepare-release.sh)。脚本只从 ZYHUO/nyat-bot 的 codex/onebot-qq 获取源码，验证指定提交属于该分支，使用全新 HOME 和清空的环境运行 npm ci、typecheck、lint、tests 与 build。只接受完整的 40 位 SHA，不接受 latest、任意远端或 main。网络拉取和 npm 生命周期脚本只在该低权限账号运行。生产启用 native NyatDB 时，必须在相同隔离构建环境完成对应 native 构建和 ABI 验证；不要用缺失 native 的 fallback 冒充同一引擎。
-3. 运维审阅构建结果、兼容契约与固定提交；将完整输出复制到 root 所有的 releases/SHA 目录，保留内部相对链接。不要从生产工作目录复制秘密、data 或日志。将[控制器](../../scripts/release-controller.py)和[启动器](../../scripts/release-launcher.py)单独安装到 root 控制目录，不授予 bot 修改权限。
+3. 运维审阅构建结果、兼容契约与固定提交；将完整输出复制到 root 所有的 releases/SHA 目录，保留内部相对链接。不要从生产工作目录复制秘密、data 或日志。将[控制器](../../scripts/release-controller.py)、[启动器](../../scripts/release-launcher.py)和 [Python 运行时预检](check-python-runtime.py)单独安装到 root 控制目录，不授予 bot 修改权限。
 4. 创建配置中列出的目录。release_root、result_dir 为 root 所有 0755，control_dir 为 root 所有 0700；request_dir 为 bot 所有 0700，父目录 root 所有且不可由 bot 写入。请求目录与 control_dir 必须在同一文件系统，原子移动跨设备不受支持。配置为 root 所有 0600，父目录不可由非 root 修改。将启用项改为 true 并填入准确批准 SHA 后，人工运行 seal 和显式 state-contract；此时尚不启用 timer。
 5. 将原有状态迁至或接入稳定 runtime 目录，确认默认相对路径和所有显式绝对路径都指向原数据；保留可写 prompts/skills。建立上述 migrations 链接和所需静态资源链接。把旧环境值放入外部 EnvironmentFile。备份控制器也必须改用同一个 lock_file，否则备份恢复可能在交接中意外重启 bot。
 6. 首次基线由运维在维护窗口建立 current 链接并安装服务；验证真实 `/ready`、正常关闭 checkpoint、cgroup 清空、启动恢复依赖及原数据可用性。模板的 ProtectHome/ProtectSystem/ReadWritePaths 需要与已有视频/沙箱/NyatDB 路径核对，不能直接覆盖已运行的 unit。
@@ -71,11 +71,13 @@ bot 开关 `UPDATE_REQUESTS_ENABLED` 默认 false；还必须配置 `UPDATE_CONT
 离线测试入口：
 
 ```bash
-python3 -m unittest discover -s tests/ops -p 'test_release_controller.py' -v
+/opt/nyatbot-python/bin/python3.12 -m unittest discover -s tests/ops -p 'test_release_*.py' -v
 bash -n scripts/prepare-release.sh scripts/auto-update.sh
-python3 -m py_compile scripts/release-controller.py scripts/release-launcher.py
+/opt/nyatbot-python/bin/python3.12 -m py_compile scripts/release-controller.py scripts/release-launcher.py ops/releases/check-python-runtime.py
 ```
 
 测试使用真实临时文件、文件权限、flock、原子链接、SIGKILL 子进程与回环 HTTP；systemd 动作使用会跟踪活动写者的状态模型，cgroup 读取用真实临时层级。它覆盖正常切换、错误候选恢复、恢复失败保留日志、旧 checkpoint 不匹配、残留子进程、摘要/迁移/契约不兼容、请求重复、符号链接和超大输入。这不是生产 systemd、平台投递、主机断电或多机故障切换的实测证明。类型检查、lint、bot 客户端与 readiness 测试由仓库常规验证执行。
+
+发布封存会把 dist 文件清单和 SHA-256 写入 release-manifest.json；旧版清单没有该字段时仍由 payloadHash 验证，新的 readiness 则要求 dist 字段。Redis/native/bwrap 能力在 npm run verify:capabilities 中强制运行，缺少能力会明确失败而不是静默跳过。
 
 下一阶段应先在隔离机器用实际 unit 做上面的故障演练，再考虑签名构建产物、自动下载审批策略、更多状态格式兼容证明、全域外发 fencing 和多机 state authority 接管。计算服务副本继续独立部署，不随这个 bot 版本指针自动切换。

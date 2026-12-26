@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const CHANNEL_ID = -1003954993432;
+const CHANNEL_ID = -1001234567890;
 
 const { config, recent, groups, goals, call, send, persona, slot, store, systemPrompt, activation, getChat } = vi.hoisted(() => ({
   config: {
@@ -9,7 +9,7 @@ const { config, recent, groups, goals, call, send, persona, slot, store, systemP
     MEMORY_SENSITIVE_CHAT_IDS: [] as number[], RSS_MONITOR_ENABLED: false,
     UNIFIED_TICK_ABSENT_USERS_ENABLED: false, GROUP_NORMS_ENABLED: false,
     TRENCH_ENVELOPE_MODE: 'off',
-    CHANNEL_CHAT_ENABLED: true, DREAM_JOURNAL_CHAT_ID: 3954993432,
+    CHANNEL_CHAT_ENABLED: true, DREAM_JOURNAL_CHAT_ID: 1234567890,
     CHANNEL_CHAT_DAILY_MAX: 3, CHANNEL_CHAT_MIN_INTERVAL_SEC: 4 * 3600,
   },
   recent: vi.fn(), groups: vi.fn(), goals: vi.fn(), call: vi.fn(),
@@ -107,6 +107,19 @@ beforeEach(() => {
 });
 
 describe('channel-as-chat in unified tick', () => {
+  it('excludes text-denied groups before reading context and keeps other candidates', async () => {
+    const { noteTelegramTextRejection, clearTelegramTextDenial } = await import('../../../src/bot/sender/text-rights.js');
+    groups.mockResolvedValue(['-401', '-402']);
+    recent.mockResolvedValue([{ role: 'user', uid: 1, textContent: 'active', timestamp: nowSec() }]);
+    await noteTelegramTextRejection(-401, new Error('400 Bad Request: not enough rights to send text messages to the chat'));
+    try {
+      const state = await buildWorldState();
+      expect(state.groups.map(group => group.chatId)).toContain(-402);
+      expect(state.groups.map(group => group.chatId)).not.toContain(-401);
+      expect(recent).not.toHaveBeenCalledWith(-401, 6);
+    } finally { await clearTelegramTextDenial(-401); }
+  });
+
   it('does not classify an ordinary configured group as a channel', async () => {
     getChat.mockResolvedValue({ type: 'group' });
     const state = await buildWorldState();

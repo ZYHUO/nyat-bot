@@ -10,7 +10,8 @@ const redisMock = {
   lrange: vi.fn(async (k: string, a: number, b: number) => {
     const l = lists.get(k) ?? [];
     const end = b < 0 ? l.length + b : b;
-    return l.slice(a, end + 1);
+    const start = a < 0 ? Math.max(0, l.length + a) : a;
+    return l.slice(start, end + 1);
   }),
   set: vi.fn(async (k: string, v: string, ...args: unknown[]) => {
     if (args.includes('NX') && kv.has(k)) return null;
@@ -136,6 +137,7 @@ describe('mid-term memory', () => {
     delete envValues['NYATDB_REDIS_MIRROR'];
     envValues['MTM_ENABLED'] = true;
     envValues['MTM_INPUT_MAX_CHARS'] = 16000;
+    envValues['MTM_MAX_SUMMARIES'] = 3;
     envValues['MTM_CHUNK'] = 150;
     callWithFallbackMock.mockResolvedValue({ content: '群里在聊代理协议,小明宣布退群又回来了' });
   });
@@ -244,6 +246,60 @@ describe('mid-term memory', () => {
     expect(block).toContain('1. (');
     expect(block).toContain('150条');
     expect(block).toContain('机场倒闭');
+  });
+
+  function largeSummary(index: number, overrides: Record<string, unknown> = {}): string {
+    return JSON.stringify({
+      version: 2, source: scope(), anchors: [`${'锚'.repeat(700)}-${index}`, `${'锚'.repeat(700)}-${index}`],
+      summary: `${'摘要'.repeat(300)}-${index}`, fromTs: 1781000000 + index * 60,
+      toTs: 1781000030 + index * 60, count: 150, createdAt: 1781000000 + index * 60,
+      ...overrides,
+    });
+  }
+
+  it('总注入块不超过 6000 字符，超预算的旧摘要被丢弃', async () => {
+    envValues['MTM_MAX_SUMMARIES'] = 10;
+    lists.set(MTM_KEY, Array.from({ length: 10 }, (_, index) => largeSummary(index)));
+    const block = await getMidTermBlock(CHAT);
+    expect(block).not.toBeNull();
+    expect(block!.length).toBeLessThanOrEqual(6000);
+    expect(block!.match(/条\)/g)!.length).toBeLessThan(10);
+  });
+
+  it('查询相关的旧摘要优先于更新的无关摘要', async () => {
+    envValues['MTM_MAX_SUMMARIES'] = 10;
+    const entries = Array.from({ length: 10 }, (_, index) => largeSummary(index, {
+      summary: index === 2 ? '代理协议的最新配置' : `无关流水账 ${index} ${'背景'.repeat(300)}`,
+    }));
+    lists.set(MTM_KEY, entries);
+    const block = await getMidTermBlock(CHAT, undefined, '代理协议');
+    expect(block).toContain('代理协议的最新配置');
+    expect(block).not.toContain('无关流水账 7');
+  });
+
+  it('预算紧张时最新纠正优先于旧纠正', async () => {
+    envValues['MTM_MAX_SUMMARIES'] = 10;
+    const entries = Array.from({ length: 10 }, (_, index) => largeSummary(index, {
+      summary: index >= 8 ? `纠正：最新规则 ${index}` : `旧纠正 ${index} ${'背景'.repeat(300)}`,
+    }));
+    lists.set(MTM_KEY, entries);
+    const block = await getMidTermBlock(CHAT);
+    expect(block).toContain('纠正：最新规则 8');
+    expect(block).toContain('纠正：最新规则 9');
+    expect(block).not.toContain('旧纠正 0');
+    expect(block).not.toContain('旧纠正 6');
+  });
+
+  it('相关性排序不能越过来源隔离，异源高相关摘要仍被拒绝', async () => {
+    const valid = largeSummary(1, { summary: '本会话的普通历史' });
+    const foreign = largeSummary(2, {
+      source: { ...scope(), chatId: CHAT - 1 },
+      summary: '纠正：PRIVATE_CANARY 代理协议',
+    });
+    lists.set(MTM_KEY, [valid, foreign]);
+    const block = await getMidTermBlock(CHAT, undefined, '代理协议');
+    expect(block).toContain('本会话的普通历史');
+    expect(block).not.toContain('PRIVATE_CANARY');
   });
 
   it('拒绝旧无来源摘要和错误平台/账号/会话/话题的摘要，不删除存量', async () => {

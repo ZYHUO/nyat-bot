@@ -1,6 +1,6 @@
 import type { PendingIntentRef } from './pending-intent.js';
 // ────────────────────────────────────────
-// Meta 路径 defer 延迟重评（对齐 pipeline/timing/defer.ts 的 MaiBot 语义）
+// Meta 路径 defer 延迟重评（Redis ZSET；旧 pipeline/timing/defer.ts 已退役删除）
 // ────────────────────────────────────────
 //
 // 老版 pipeline + turn actor 有完整的 defer 机制：gate 冷却/talk-value 未达标时
@@ -10,13 +10,14 @@ import type { PendingIntentRef } from './pending-intent.js';
 // 重新 ingest 进 Attention。
 //
 // 预算复用 TURN_GATE_DEFER_MAX_REPLAYS（默认 1）；延迟范围复用
-// DEFER_MIN_DELAY_MS / DEFER_MAX_DELAY_MS。耗尽预算时调用方（evaluateMetaTiming）
+// DEFER_MIN_DELAY_MS / DEFER_MAX_DELAY_MS。耗尽预算时调用方（dispatch gate / 旧 evaluateMetaTiming）
 // 不再 defer，放行给 LLM 裁决——兜底是"多烧一次 LLM"，不是丢消息。
 
 import { env } from '../env.js';
 import { getRedis } from '../db/redis.js';
 import { logger } from '../shared/logger.js';
 import type { AttentionLayer } from './types.js';
+import type { MetaDispatchDecision } from './dispatch-decision.js';
 
 const DEFER_KEY = 'xxb:meta:deferred';
 
@@ -26,6 +27,7 @@ export const META_DEFER_MAX_DELAY_MS = 600_000;
 /** 延迟重评条目——存进 Redis ZSET 的 JSON。 */
 export interface MetaDeferEntry {
   pendingIntent?: PendingIntentRef;
+  dispatchDecision?: MetaDispatchDecision;
   messageThreadId?: number;
   chatId: number;
   /** Original scheduling time in milliseconds; legacy entries without it cannot replay. */

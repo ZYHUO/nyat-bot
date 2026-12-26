@@ -217,22 +217,6 @@ export async function enterRunning(chatId: number): Promise<void> {
   );
 }
 
-export async function enterStop(chatId: number, triggerUid?: number, ttlSec?: number): Promise<void> {
-  await persist(
-    chatId,
-    {
-      state: 'STOP',
-      lastGateAt: Date.now(),
-      lastGateAction: 'no_action',
-      ...(triggerUid !== undefined ? { lastGateUid: triggerUid } : {}),
-      ...GATE_PENDING_RESET,
-      gatePendingSince: Date.now(),
-    },
-    ['waitUntil', 'waitJobId', 'waitAnchorMid', 'waitTriggerUids', 'waitGeneration', 'waitScheduledAt', 'waitThreadId'],
-    ttlSec,
-  );
-}
-
 export async function enterWait(
   chatId: number,
   waitSec: number,

@@ -109,11 +109,11 @@
     dom.submitButton.disabled = true;
     setFormError('');
     if (!/\.json$/i.test(file.name)) {
-      setFormError('请选择插件 JSON 文件，不接受其他文件类型。');
+      setFormError('请选择Mod JSON 文件，不接受其他文件类型。');
       return;
     }
     if (file.size === 0) {
-      setFormError('该文件为空，请选择有内容的插件 JSON 文件。');
+      setFormError('该文件为空，请选择有内容的Mod JSON 文件。');
       return;
     }
 
@@ -130,7 +130,7 @@
         return;
       }
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        setFormError('插件文件必须包含一个 JSON 对象。');
+        setFormError('Mod文件必须包含一个 JSON 对象。');
         return;
       }
       state.file = file;
@@ -171,7 +171,7 @@
     event.preventDefault();
     if (state.submitting) return;
     if (!state.file) {
-      setFormError('提交前请选择插件 JSON 文件。');
+      setFormError('提交前请选择Mod JSON 文件。');
       return;
     }
 
@@ -187,7 +187,7 @@
     if (submitter) formData.append('submitter', submitter);
 
     try {
-      const data = await Market.postForm('/submissions', formData);
+      const data = await Market.postForm('/admin/import', formData);
       if (!data || typeof data.submissionId !== 'string' || !data.submissionId) {
         throw new Market.MarketError('服务器未返回提交 ID。', 0, 'invalid_response');
       }
@@ -196,6 +196,7 @@
       startPolling(data.submissionId);
       Market.showToast('已收到提交，审核已开始。', 'positive');
     } catch (error) {
+      if (error && error.status === 401) { window.location.href = '/market/admin/'; return; }
       const receipt = error && error.payload;
       if (error && error.status === 503 && receipt && typeof receipt.submissionId === 'string' && receipt.submissionId) {
         clearFile();
@@ -261,6 +262,7 @@
       renderSubmission(state.submission);
     } catch (error) {
       if (generation !== state.pollGeneration || Market.isAbortError(error)) return;
+      if (error.status === 401) { window.location.href = '/market/admin/'; return; }
       dom.pollWarningText.textContent = Market.errorMessage(error) + ' 正在自动重试…';
       dom.pollWarning.hidden = false;
       dom.pollRetry.hidden = false;
@@ -326,7 +328,7 @@
     const titles = {
       reviewing: '自动审核进行中',
       pending_owner: '自动检查已通过',
-      approved: '插件已批准',
+      approved: 'Mod已批准',
       rejected: '提交已拒绝',
       review_failed: '审核未能完成',
     };
@@ -337,9 +339,9 @@
     const explanations = {
       reviewing: '文件正在进行确定性校验和 AI 审核。你可以保持此页面打开，状态会自动更新。',
       pending_owner: '自动检查已完成，现在由市场所有者做出最终批准决定。',
-      approved: '所有者批准已完成，此插件已可进入公开目录。',
+      approved: '所有者批准已完成，此Mod已可进入公开目录。',
       rejected: '此提交未获批准。如有审核反馈，将显示在下方。',
-      review_failed: '自动审核未能完成，因此插件未发布。你可以提交修正后的文件。',
+      review_failed: '自动审核未能完成，因此Mod未发布。你可以提交修正后的文件。',
     };
     return explanations[status] || '提交状态已更改。';
   }

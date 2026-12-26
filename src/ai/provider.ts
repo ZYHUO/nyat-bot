@@ -136,6 +136,13 @@ function isReasoningModel(label: AILabel): boolean {
   return /^step-/i.test(label.model);
 }
 
+function applyReasoningTokenFloor(label: AILabel, opts: AIProviderOptions): AIProviderOptions {
+  if (opts.beforeProviderRequest) return opts;
+  const asked = opts.maxTokens ?? 4096;
+  if (!isReasoningModel(label) && !truncatingLabels.has(label.name)) return opts;
+  return { ...opts, maxTokens: Math.max(asked, REASONING_TOKEN_FLOOR) };
+}
+
 /** Aggregate observed retry usage without treating an unreported attempt as zero. */
 function combineRetryUsage(first: AITokenUsage, second?: AITokenUsage): AITokenUsage {
   const add = (a: number | undefined, b: number | undefined): number | undefined =>
@@ -502,6 +509,7 @@ async function callOpenAIRaw(
           content?: string | null;
           reasoning_content?: string | null;
         };
+        finish_reason?: string | null;
       }>;
       usage?: {
         prompt_tokens?: number; completion_tokens?: number; total_tokens?: number;
@@ -548,7 +556,9 @@ async function callOpenAIRaw(
     }
     const text = stripThinkingBlocks(fullText);
     if (!text) {
-      throw new AIError('Empty response (no content/reasoning)', label.name, label.model, 'AI_EMPTY');
+      if (json.choices?.[0]?.finish_reason === 'length') truncatingLabels.add(label.name);
+      throw new AIError('Empty response (no content/reasoning)', label.name, label.model, 'AI_EMPTY',
+        { tokenUsage, latencyMs, providerRequests: 1, transportPath: 'openai_json' });
     }
     return {
       content: text,
@@ -564,7 +574,8 @@ async function callOpenAIRaw(
   const text = stripThinkingBlocks(fullText);
 
   if (!text) {
-    throw new AIError('Empty response from stream', label.name, label.model, 'AI_EMPTY');
+    throw new AIError('Empty response from stream', label.name, label.model, 'AI_EMPTY',
+      { tokenUsage: normalizeOpenAIUsage(streamUsage), latencyMs, providerRequests: 1, transportPath: 'openai_stream' });
   }
 
   return {
@@ -619,6 +630,9 @@ export async function callModel(
     assertBudgetAlive(opts.signal);
     opts = { ...opts, maxTokens: strictMaxTokens(opts.maxTokens) };
   }
+  // Apply the reasoning floor before protocol dispatch. Otherwise FORMAT=openai
+  // silently bypasses the protection that the Claude branch used to own.
+  opts = applyReasoningTokenFloor(label, opts);
   // 客户端并发闸：别把 provider 的限额撞爆（见 concurrency.ts 的实测数据）。
   // 按 (endpoint, apiKey) 分组——同一账号共享额度，不同账号各算各的。
   const cKey = `${label.endpoint}|${label.apiKeys[0] ?? ''}`;
@@ -725,7 +739,7 @@ async function callModelInner(
       // 就是不传该字段，实测 dshkimi 这条路走得通）。
       temperature: resolveTemperature(label.temperature, opts.temperature),
       abortSignal: mergeAbortSignals(opts.timeout, opts.signal),
-      ...(opts.beforeProviderRequest ? { maxRetries: 0 } : {}),
+      maxRetries: 0,
     });
 
     const latencyMs = Math.round(performance.now() - start);
@@ -737,7 +751,10 @@ async function callModelInner(
       .trim();
 
     if (!text) {
-      throw new AIError('Empty response from SDK', label.name, label.model, 'AI_EMPTY');
+      if (result.finishReason === 'length') truncatingLabels.add(label.name);
+      throw new AIError('Empty response from SDK', label.name, label.model, 'AI_EMPTY',
+        { tokenUsage: normalizeSdkUsage(result.usage, result.providerMetadata, result.response?.body),
+          latencyMs, providerRequests: 1, transportPath: 'openai_sdk' });
     }
 
     return {

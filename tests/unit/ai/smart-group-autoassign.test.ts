@@ -4,6 +4,17 @@ import type { AILabel } from '../../../src/ai/types.js';
 // ─── Mocks ──────────────────────────────────────────────────────────────────
 
 const mockLabels = new Map<string, AILabel>();
+const smartGroupConfig = vi.hoisted(() => ({
+  SMART_GROUP_ENABLED: true,
+  SMART_GROUP_AUTO_ASSIGN: true,
+  SMART_GROUP_STRATEGY: 'best-latency' as 'best-latency' | 'cost-first' | 'round-robin',
+  SMART_GROUP_WINDOW: 10,
+  SMART_GROUP_RR_INTERVAL_SEC: 300,
+  SMART_GROUP_DIVERSIFY_UPSTREAM: true,
+  SMART_GROUP_ACCOUNT_FALLBACK: true,
+}));
+
+vi.mock('../../../src/env.js', () => ({ env: () => smartGroupConfig }));
 
 vi.mock('../../../src/ai/labels.js', () => ({
   getLabels: () => mockLabels,
@@ -45,20 +56,23 @@ function setLabels(labels: AILabel[]): void {
 describe('smartGroupAutoAssign', () => {
   beforeEach(() => {
     mockLabels.clear();
-    process.env.SMART_GROUP_ENABLED = 'true';
-    process.env.SMART_GROUP_AUTO_ASSIGN = 'true';
-    process.env.SMART_GROUP_STRATEGY = 'best-latency';
-    delete process.env.SMART_GROUP_DIVERSIFY_UPSTREAM;
+    Object.assign(smartGroupConfig, {
+      SMART_GROUP_ENABLED: true,
+      SMART_GROUP_AUTO_ASSIGN: true,
+      SMART_GROUP_STRATEGY: 'best-latency',
+      SMART_GROUP_DIVERSIFY_UPSTREAM: true,
+      SMART_GROUP_ACCOUNT_FALLBACK: true,
+    });
   });
 
   it('returns empty when disabled', async () => {
-    process.env.SMART_GROUP_AUTO_ASSIGN = 'false';
+    smartGroupConfig.SMART_GROUP_AUTO_ASSIGN = false;
     setLabels([makeLabel('a', { tier: 'high' })]);
     expect(await smartGroupAutoAssign('reply')).toEqual([]);
   });
 
   it('returns empty when smart group disabled', async () => {
-    process.env.SMART_GROUP_ENABLED = 'false';
+    smartGroupConfig.SMART_GROUP_ENABLED = false;
     setLabels([makeLabel('a', { tier: 'high' })]);
     expect(await smartGroupAutoAssign('reply')).toEqual([]);
   });
@@ -166,7 +180,7 @@ describe('smartGroupAutoAssign', () => {
   });
 
   it('round-robin ranks least-recently-used first (regression: was inverted)', async () => {
-    process.env.SMART_GROUP_STRATEGY = 'round-robin';
+    smartGroupConfig.SMART_GROUP_STRATEGY = 'round-robin';
     setLabels([
       makeLabel('recent', { tier: 'high' }),
       makeLabel('stale', { tier: 'high' }),
@@ -327,7 +341,7 @@ describe('smartGroupAutoAssign', () => {
     });
 
     it('关掉开关 → 回到纯延迟排序（不去重）', async () => {
-      process.env.SMART_GROUP_DIVERSIFY_UPSTREAM = 'false';
+      smartGroupConfig.SMART_GROUP_DIVERSIFY_UPSTREAM = false;
       setLabels([
         upstream('a1', 'sk-AAAAAAAAAAAAAAAA'),
         upstream('a2', 'sk-AAAAAAAAAAAAAAAA'),
@@ -394,10 +408,13 @@ describe('smartGroupAutoAssign', () => {
 describe('选路：零成功 demote + vision 严格过滤', () => {
   beforeEach(() => {
     mockLabels.clear();
-    process.env.SMART_GROUP_ENABLED = 'true';
-    process.env.SMART_GROUP_AUTO_ASSIGN = 'true';
-    process.env.SMART_GROUP_STRATEGY = 'best-latency';
-    delete process.env.SMART_GROUP_DIVERSIFY_UPSTREAM;
+    Object.assign(smartGroupConfig, {
+      SMART_GROUP_ENABLED: true,
+      SMART_GROUP_AUTO_ASSIGN: true,
+      SMART_GROUP_STRATEGY: 'best-latency',
+      SMART_GROUP_DIVERSIFY_UPSTREAM: true,
+      SMART_GROUP_ACCOUNT_FALLBACK: true,
+    });
   });
 
   it('① 从未成功的 label 排到所有有实测的之后', async () => {
@@ -596,10 +613,13 @@ describe('选路：零成功 demote + vision 严格过滤', () => {
 describe('respectManualOrder（画摊子的选路交还）', () => {
   beforeEach(() => {
     mockLabels.clear();
-    process.env.SMART_GROUP_ENABLED = 'true';
-    process.env.SMART_GROUP_AUTO_ASSIGN = 'true';
-    process.env.SMART_GROUP_STRATEGY = 'best-latency';
-    delete process.env.SMART_GROUP_DIVERSIFY_UPSTREAM;
+    Object.assign(smartGroupConfig, {
+      SMART_GROUP_ENABLED: true,
+      SMART_GROUP_AUTO_ASSIGN: true,
+      SMART_GROUP_STRATEGY: 'best-latency',
+      SMART_GROUP_DIVERSIFY_UPSTREAM: true,
+      SMART_GROUP_ACCOUNT_FALLBACK: true,
+    });
   });
 
   it('artist 不参与 auto-assign（哪怕它比手动链的 label 快得多）', async () => {
@@ -641,10 +661,13 @@ describe('respectManualOrder（画摊子的选路交还）', () => {
 describe('tick（统一唤醒决策）的选路', () => {
   beforeEach(() => {
     mockLabels.clear();
-    process.env.SMART_GROUP_ENABLED = 'true';
-    process.env.SMART_GROUP_AUTO_ASSIGN = 'true';
-    process.env.SMART_GROUP_STRATEGY = 'best-latency';
-    delete process.env.SMART_GROUP_DIVERSIFY_UPSTREAM;
+    Object.assign(smartGroupConfig, {
+      SMART_GROUP_ENABLED: true,
+      SMART_GROUP_AUTO_ASSIGN: true,
+      SMART_GROUP_STRATEGY: 'best-latency',
+      SMART_GROUP_DIVERSIFY_UPSTREAM: true,
+      SMART_GROUP_ACCOUNT_FALLBACK: true,
+    });
   });
 
   it('tick 不参与 auto-assign（哪怕池子里有更快的、且正是回复链在用的 label）', async () => {

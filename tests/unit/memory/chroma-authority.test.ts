@@ -18,7 +18,7 @@ vi.mock('../../../src/shared/logger.js', () => {
   const logger = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn(), child: vi.fn() };
   logger.child.mockReturnValue(logger); return { logger };
 });
-vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn() }));
+vi.mock('../../../src/metrics/registry.js', () => ({ incrCounter: vi.fn(), observeHistogram: vi.fn() }));
 vi.mock('../../../src/memory/importance.js', () => ({ recordMemoryCreated: f.created, deleteMeta: vi.fn() }));
 vi.mock('@xenova/transformers', () => ({ env: { cacheDir: '/synthetic-model-cache' }, pipeline: async () => f.embed }));
 vi.mock('@qdrant/js-client-rest', () => ({ QdrantClient: class {

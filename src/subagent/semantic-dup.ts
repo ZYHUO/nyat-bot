@@ -45,7 +45,7 @@ function normalize(s: string): string {
 export async function checkSemanticRepeat(
   priorInTask: readonly string[],
   candidate: string,
-  opts?: { chatId?: number; visibility?: 'private' | 'contextual' | 'public' },
+  opts?: { chatId?: number; visibility?: 'private' | 'contextual' | 'public'; timeoutMs?: number },
 ): Promise<SemanticRepeatResult> {
   if (candidate.replace(/\s+/g, '').length < MIN_CANDIDATE_CHARS) return NEVER_BLOCK;
   const priors = priorInTask
@@ -65,6 +65,7 @@ export async function checkSemanticRepeat(
     state,
     chatId: opts?.chatId,
     visibility: opts?.visibility,
+    ...(opts?.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
     questions: {
       same: { kind: 'noul', question: '这两条消息是不是同一个意思的重复表达？（同义改写、换种说法讲同一件事都算）' },
     },

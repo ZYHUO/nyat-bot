@@ -4,7 +4,6 @@ import { configuredCodeActProfile, preflightCodeActIsolation } from '../sandbox/
 /** Verify the real service identity before starting ingress or consuming tasks. */
 export async function assertMetaIsolationReady(): Promise<void> {
   const config = env();
-  if (!config.META_SUBAGENT_ENABLED) return;
   if (!Number.isSafeInteger(config.META_ACTIVATED_AT_SEC) || config.META_ACTIVATED_AT_SEC <= 0
     || config.META_ACTIVATED_AT_SEC > Math.floor(Date.now() / 1000)) throw new Error('meta_activation_epoch_required');
   const result = await preflightCodeActIsolation(configuredCodeActProfile());

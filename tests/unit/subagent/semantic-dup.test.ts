@@ -91,8 +91,8 @@ describe('checkSemanticRepeat', () => {
 
   it('passes chatId through so the substrate can apply the privacy rule', async () => {
     stubJudge(0.9);
-    await checkSemanticRepeat([PARAPHRASE_PAIR[0]], PARAPHRASE_PAIR[1], { chatId: 6251541967 });
-    expect(judgeMock.mock.calls[0]?.[0].chatId).toBe(6251541967);
+    await checkSemanticRepeat([PARAPHRASE_PAIR[0]], PARAPHRASE_PAIR[1], { chatId: 1000000001 });
+    expect(judgeMock.mock.calls[0]?.[0].chatId).toBe(1000000001);
   });
 });
 

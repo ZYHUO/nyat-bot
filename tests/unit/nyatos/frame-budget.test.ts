@@ -12,7 +12,7 @@ describe('frame budget: 身体事实 vs 上下文的挤压', () => {
     const botUid = getBotUid();
     const recent = Array.from({ length: 8 }, (_, i) => ({
       messageId: 1000 + i,
-      chatId: -1004449419602,
+      chatId: -1001000000007,
       uid: 555000 + i,
       username: 'u' + i,
       fullName: '用户' + i,
@@ -22,11 +22,11 @@ describe('frame budget: 身体事实 vs 上下文的挤压', () => {
       replyTo: undefined,
       isForwarded: false,
       visibility: 'public',
-      sourceChatId: -1004449419602,
+      sourceChatId: -1001000000007,
     })) as never[];
 
     const f = await buildFrame({
-      scope: { visibility: 'chat', chatId: -1004449419602 },
+      scope: { visibility: 'chat', chatId: -1001000000007 },
       trigger: { messageId: 1 } as never,
       recent,
       botUid,
@@ -42,7 +42,7 @@ describe('frame budget: 身体事实 vs 上下文的挤压', () => {
 
     // 同样的 frame 去掉身体事实
     const g = await buildFrame({
-      scope: { visibility: 'chat', chatId: -1004449419602 },
+      scope: { visibility: 'chat', chatId: -1001000000007 },
       trigger: { messageId: 1 } as never,
       recent,
       botUid,

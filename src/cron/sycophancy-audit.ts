@@ -14,6 +14,7 @@ import { getRecent } from '../pipeline/context/manager.js';
 import { getRedis } from '../db/redis.js';
 import { getDb } from '../db/sqlite.js';
 import type { FormattedMessage } from '../shared/types.js';
+import { beijingClock } from '../shared/beijing-time.js';
 
 export const SYCO_DIMS = ['agree', 'praise', 'pander', 'apologize', 'credit'] as const;
 export type SycoDim = (typeof SYCO_DIMS)[number];
@@ -59,12 +60,12 @@ export function parseSycoOutput(raw: string): SycoScores | null {
   }
 }
 
-/** 本周标识(UTC 周一日期)。 */
+/** 本周标识（北京时间的周一日期）。 */
 export function weekKey(nowSec = Math.floor(Date.now() / 1000)): string {
-  const d = new Date(nowSec * 1000);
-  const day = (d.getUTCDay() + 6) % 7; // 周一=0
-  d.setUTCDate(d.getUTCDate() - day);
-  return d.toISOString().slice(0, 10);
+  const { y, m, d, dow } = beijingClock(nowSec * 1000);
+  const day = (dow + 6) % 7; // 周一=0
+  const monday = new Date(Date.UTC(y, m - 1, d) - day * 86400_000);
+  return monday.toISOString().slice(0, 10);
 }
 
 /** 取最活跃群的 bot 回复样本(每群 ≤30 条, 纯文本)。 */

@@ -14,11 +14,11 @@ describe('minePairs', () => {
   it('命令 → 紧随的 bot 回应配对;output_type=text', () => {
     const msgs = [
       msg({ messageId: 10, uid: 1, textContent: '/geo 8.8.8.8', timestamp: 100 }),
-      msg({ messageId: 11, uid: 5, username: 'uzumaru_geoip_bot', isBot: true, textContent: 'IP: 8.8.8.8 ASN Google', timestamp: 105 }),
+      msg({ messageId: 11, uid: 5, username: 'example_geoip_bot', isBot: true, textContent: 'IP: 8.8.8.8 ASN Google', timestamp: 105 }),
     ];
     const { pairs, safeMaxMid } = minePairs(msgs, BOT_UID, 0);
     expect(pairs.length).toBe(1);
-    expect(pairs[0]).toMatchObject({ bot: 'uzumaru_geoip_bot', command: '/geo', args: '8.8.8.8', outputType: 'text' });
+    expect(pairs[0]).toMatchObject({ bot: 'example_geoip_bot', command: '/geo', args: '8.8.8.8', outputType: 'text' });
     expect(safeMaxMid).toBe(10); // 配上对即结清,水位推进到命令 mid
   });
 
@@ -73,13 +73,13 @@ describe('minePairs', () => {
 
   it('@指向时只配对该 bot;bot 触发标 triggerByBot', () => {
     const msgs = [
-      msg({ messageId: 40, uid: BOT_UID, username: 'hunhebi_bot', isBot: true, textContent: '/geo@uzumaru_geoip_bot 1.1.1.1', timestamp: 100 }),
+      msg({ messageId: 40, uid: BOT_UID, username: 'example_nyat_bot', isBot: true, textContent: '/geo@example_geoip_bot 1.1.1.1', timestamp: 100 }),
       msg({ messageId: 41, uid: 7, username: 'other_bot', isBot: true, textContent: 'noise', timestamp: 101 }),
-      msg({ messageId: 42, uid: 5, username: 'uzumaru_geoip_bot', isBot: true, textContent: 'IP: 1.1.1.1', timestamp: 102 }),
+      msg({ messageId: 42, uid: 5, username: 'example_geoip_bot', isBot: true, textContent: 'IP: 1.1.1.1', timestamp: 102 }),
     ];
     const { pairs } = minePairs(msgs, BOT_UID, 0);
     expect(pairs.length).toBe(1);
-    expect(pairs[0]!.bot).toBe('uzumaru_geoip_bot');
+    expect(pairs[0]!.bot).toBe('example_geoip_bot');
     expect(pairs[0]!.triggerByBot).toBe(true);
   });
 

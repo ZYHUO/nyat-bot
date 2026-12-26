@@ -45,6 +45,21 @@ export function startCronJobs(deps?: CronDeps): void {
 
   const reg = registerTickTask;
 
+  // SQLite WAL maintenance — passive checkpoint bounds WAL growth without
+  // blocking readers or changing durability semantics.
+  if (env().SQLITE_WAL_CHECKPOINT_ENABLED) {
+    reg({
+      name: 'sqlite-wal-checkpoint',
+      everySec: env().SQLITE_WAL_CHECKPOINT_INTERVAL_SEC,
+      retrySafe: true,
+      run: async () => {
+        const { checkpointSqliteWal } = await import('../db/sqlite-maintenance.js');
+        const result = checkpointSqliteWal();
+        return { status: 'completed', reason: `busy=${result.busy};log=${result.logFrames};checkpointed=${result.checkpointedFrames}` };
+      },
+    });
+  }
+
   // Model status check — every 5 minutes
   reg({ name: 'model-check', everySec: 5 * 60, run: runModelCheck });
   // round 85：进程忩命量纸（每小时一行，不存状态不告警）
@@ -56,7 +71,9 @@ export function startCronJobs(deps?: CronDeps): void {
   // 而这个摧拦防的是 round 102-106 那个死亢任务４5 小时收打断）——
   // **死亢往往就是在频繁重启期间重生的**，所以启动时就该扫一漠。
   // 代价：一次 KEYS + 若干 HGET（索引数量级，不是消息级）。
-  void sweepStaleAgentTasks().catch(() => {});
+  void sweepStaleAgentTasks().catch((err: unknown) => {
+    logger.warn({ err }, 'Startup stale agent sweep failed');
+  });
   // round 105: **残留活动任务索引的自慈摧拦**——round 102-104 那个 5 小时的死任任务。
   // 放在同一个 1h tick 上（残留不急），不额外开一个调度。
   reg({ name: 'stale-agent-sweep', everySec: 3600, run: async () => { await sweepStaleAgentTasks(); } });
@@ -368,9 +385,9 @@ export function startCronJobs(deps?: CronDeps): void {
   reg({
     name: 'memory-dream',
     dailyAt: { hour: 4, minute: 41 },
-    run: async () => {
+    run: async (signal) => {
       const { runMemoryDream } = await import('./memory-dream.js');
-      const forgotten = await runMemoryDream();
+      const forgotten = await runMemoryDream({ signal });
       if (forgotten > 0) logger.info({ forgotten }, 'Memory dream tick');
     },
   });
@@ -392,12 +409,14 @@ export function startCronJobs(deps?: CronDeps): void {
     run: async () => {
       const { getTokenReport } = await import('../metrics/token-ledger.js');
       const now = new Date();
+      // token 账本按 UTC 日分桶（与日志时间轴一致）；这里显式标注口径，避免被读成北京日。
       const yday = new Date(now.getTime() - 86400_000).toISOString().slice(0, 10);
       for (const d of [yday, now.toISOString().slice(0, 10)]) {
         const r = getTokenReport(d);
         logger.info(
-          { date: r.date, total: r.total.total, summary: r.total, byLabel: r.byLabel, byRoute: r.byRoute,
-            readFailed: r.readFailed, cacheRatioBasis: 'cacheReadTokens / coveredInputTokens; observed result events only' },
+          { date: r.date, timezone: r.timezone, total: r.total.total, summary: r.total, byLabel: r.byLabel,
+            byRoute: r.byRoute, readFailed: r.readFailed,
+            cacheRatioBasis: 'cacheReadTokens / coveredInputTokens; observed result events only' },
           'token ledger daily report',
         );
       }
@@ -582,7 +601,7 @@ export function startCronJobs(deps?: CronDeps): void {
 
   // Dreaming 自由时段(CGM background-agent 简化版):凌晨派发特权长 CodeAct 任务。
   if (env().DREAMING_ENABLED) {
-    const at = parseCronToDaily(env().DREAMING_CRON);
+    const at = parseCronToDaily(env().DREAMING_CRON, 8);
     if (at) {
       reg({
         name: 'dreaming',
@@ -764,7 +783,7 @@ export function startCronJobs(deps?: CronDeps): void {
     reg({
       name: 'learner-scan',
       everySec: env().LEARNER_SCAN_INTERVAL_MIN * 60,
-      run: runLearnerScan,
+      run: async () => runLearnerScan(),
     });
   }
 

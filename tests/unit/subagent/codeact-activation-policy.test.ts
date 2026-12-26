@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DispatchTask } from '../../../src/meta/types.js';
 
 const mocks = vi.hoisted(() => ({
-  config: { META_SUBAGENT_ENABLED: true, CODEACT_ISOLATION_ENABLED: true,
-    META_SUBAGENT_CHAT_IDS: [12345] as number[], META_ACTIVATED_AT_SEC: 1_800_000_000, CODEACT_CONCURRENCY: 1 },
+  config: { CODEACT_ISOLATION_ENABLED: true,
+    META_ACTIVATED_AT_SEC: 1_800_000_000, CODEACT_CONCURRENCY: 1 },
   archive: vi.fn(), add: vi.fn(), put: vi.fn(), persist: vi.fn(), lock: vi.fn(), clear: vi.fn(),
   run: vi.fn(), local: vi.fn(), event: vi.fn(),
   processor: undefined as undefined | ((job: { data: DispatchTask; discard: () => void }) => Promise<void>),
@@ -38,8 +38,8 @@ const task = (overrides: Partial<DispatchTask> = {}): DispatchTask => ({
 beforeEach(() => {
   _resetCodeActLifecycleForTest();
   vi.clearAllMocks();
-  Object.assign(mocks.config, { META_SUBAGENT_ENABLED: true, CODEACT_ISOLATION_ENABLED: true,
-    META_SUBAGENT_CHAT_IDS: [12345], META_ACTIVATED_AT_SEC: 1_800_000_000 });
+  Object.assign(mocks.config, { CODEACT_ISOLATION_ENABLED: true,
+    META_ACTIVATED_AT_SEC: 1_800_000_000 });
   mocks.archive.mockResolvedValue(1);
   mocks.add.mockResolvedValue({ id: 'accepted' });
   mocks.persist.mockResolvedValue(undefined);
@@ -57,12 +57,10 @@ describe('CodeAct activation policy', () => {
     await expect(requireCodeActActivation(old)).rejects.not.toBeInstanceOf(CodeActAdmissionHeldError);
   });
 
-  it('accepts only enabled, isolated, scoped work created at or after the fixed epoch', () => {
+  it('accepts only isolated work created at or after the fixed epoch', () => {
     expect(checkCodeActActivation(task())).toEqual({ allowed: true });
-    expect(checkCodeActActivation(task({ createdAt: activationMs + 1 }))).toEqual({ allowed: true });
+    expect(checkCodeActActivation(task({ chatId: -100, createdAt: activationMs + 1 }))).toEqual({ allowed: true });
     expect(checkCodeActActivation(task({ createdAt: activationMs - 1 }))).toEqual({ allowed: false, reason: 'predates_activation' });
-    expect(checkCodeActActivation(task({ chatId: -100 }))).toEqual({ allowed: false, reason: 'chat_outside_scope' });
-    expect(checkCodeActActivation(task(), { ...mocks.config, META_SUBAGENT_ENABLED: false })).toEqual({ allowed: false, reason: 'meta_disabled' });
     expect(checkCodeActActivation(task(), { ...mocks.config, CODEACT_ISOLATION_ENABLED: false })).toEqual({ allowed: false, reason: 'isolation_disabled' });
   });
 
@@ -77,14 +75,12 @@ describe('CodeAct activation policy', () => {
     expect(checkCodeActActivation(task(), { ...mocks.config, META_ACTIVATED_AT_SEC: NaN })).toEqual({ allowed: false, reason: 'invalid_activation_epoch' });
   });
 
-  it('allows deliberate all-chat scope but refuses a missing or zero activation epoch', () => {
-    expect(checkCodeActActivation(task({ chatId: -100 }), {
-      ...mocks.config, META_SUBAGENT_CHAT_IDS: [],
-    })).toEqual({ allowed: true });
+  it('allows all chats but refuses a missing or zero activation epoch', () => {
+    expect(checkCodeActActivation(task({ chatId: -100 }))).toEqual({ allowed: true });
     expect(checkCodeActActivation(task(), { ...mocks.config, META_ACTIVATED_AT_SEC: 0 })).toEqual({ allowed: false, reason: 'invalid_activation_epoch' });
     const { META_ACTIVATED_AT_SEC: _epoch, ...missingEpoch } = mocks.config;
     expect(checkCodeActActivation(task(), missingEpoch)).toEqual({ allowed: false, reason: 'invalid_activation_epoch' });
-    expect(checkCodeActActivation(task(), {})).toEqual({ allowed: false, reason: 'meta_disabled' });
+    expect(checkCodeActActivation(task(), {})).toEqual({ allowed: false, reason: 'isolation_disabled' });
   });
 
   it('archives the original task with first-write semantics and no mutation', async () => {
@@ -112,7 +108,7 @@ describe('queue authority before execution', () => {
     expect(JSON.parse(String(mocks.archive.mock.calls[0]![2])).task.relatedQuoteIds).toEqual([2 ** 52 + 99]);
   });
   it('rejects new queue and resume entries before lifecycle writes or local fallback', async () => {
-    await expect(enqueueCodeActJob(task({ chatId: -100 }))).rejects.toThrow('chat_outside_scope');
+    await expect(enqueueCodeActJob(task({ chatId: 0 }))).rejects.toThrow('invalid_chat');
     await expect(enqueueResumeCodeActJob(task({ createdAt: activationMs - 1, segment: 4 }))).rejects.toThrow('predates_activation');
     expect(mocks.archive).toHaveBeenCalledTimes(2);
     for (const fn of [mocks.add, mocks.put, mocks.persist, mocks.local, mocks.event]) expect(fn).not.toHaveBeenCalled();
@@ -122,10 +118,10 @@ describe('queue authority before execution', () => {
     const accepted = task();
     await enqueueCodeActJob(accepted);
     expect(mocks.add).toHaveBeenCalledOnce();
-    mocks.config.META_SUBAGENT_CHAT_IDS = [-200];
+    mocks.config.CODEACT_ISOLATION_ENABLED = false;
     startCodeActWorker();
     const discard = vi.fn();
-    await expect(mocks.processor!({ data: accepted, discard })).rejects.toThrow('chat_outside_scope');
+    await expect(mocks.processor!({ data: accepted, discard })).rejects.toThrow('isolation_disabled');
     expect(discard).toHaveBeenCalledOnce();
     expect(mocks.archive).toHaveBeenCalledOnce();
     expect(mocks.lock).not.toHaveBeenCalled();

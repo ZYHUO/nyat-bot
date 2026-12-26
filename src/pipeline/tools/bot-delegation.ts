@@ -12,6 +12,7 @@ import { sendMessage } from '../../bot/sender/telegram.js';
 import { getCommandProfile, whyNotInvocable, listReplyInvocableCommands, whyNotReplyInvocable } from '../../learners/bot-command-store.js';
 import { env } from '../../env.js';
 import { logger } from '../../shared/logger.js';
+import { logTextMeta } from '../../shared/log-text.js';
 import type { FormattedMessage } from '../../shared/types.js';
 import { incrCounter } from '../../metrics/registry.js';
 
@@ -29,12 +30,12 @@ const IN_CHAT_TTL_SEC = 600;
  *
  * 先验证再修（通过 GLOBAL_FETCH_PROXY 直连 Telegram，本地 DNS 把 api.telegram.org
  * 解析到 Facebook 的 IP，不走代理连不上）。今天 18 次代发里 **5 个目标不在群**：
- *   -1004430867819 @uzumaru_geoip_bot  left
- *   -1003543275052 @uzumaru_geoip_bot  left
- *   -1004451430063 @KairoClaw_bot      left
- *   -1003350411234 @uzumaru_geoip_bot  left
- *   -1002683458784 @KairoClaw_bot      left
- * 只有 -1003543275052 的 KairoClaw_bot 真的在（administrator）。
+ *   -1001000000005 @example_geoip_bot  left
+ *   -1001000000010 @example_geoip_bot  left
+ *   -1001000000008 @KairoClaw_bot      left
+ *   -1001000000003 @example_geoip_bot  left
+ *   -1001000000013 @KairoClaw_bot      left
+ * 只有 -1001000000010 的 KairoClaw_bot 真的在（administrator）。
  *
  * 后果：代发进没有目标 bot 的群，那条消息没人接，于是 38 次代发无回执。
  * 而冷却/PENDING 按 chatId 计，所以它会在每个群里反复试。
@@ -88,7 +89,7 @@ async function targetBotInChat(chatId: number, botName: string): Promise<boolean
  * 另外 3 次用户看到的是"我帮你问问~"然后**永远没有下文**——
  * pending 到期静默消失，没有任何日志、没有任何补救。
  *
- * 翻日志那 3 次的形状：`/geo@uzumaru_geoip_bot` 发出去之后，
+ * 翻日志那 3 次的形状：`/geo@example_geoip_bot` 发出去之后，
  * 那个群此后再没有该 bot 的入站消息。是 peer 不理 bot 发的命令，
  * 还是它回在 90s 之外——**分不清，因为过期时连一行日志都没有**。
  *
@@ -170,7 +171,7 @@ export async function tryDelegateCommand(
 
     // round 55: **目标 bot 不在这个群就别发**。
     // 用户原话："这个群里没有那个 bot 也去调用，结果啥都没有还天天调用"。
-    // 今天 18 次代发里 5 个目标不在群（uzumaru_geoip_bot 在 4 个群 left；
+    // 今天 18 次代发里 5 个目标不在群（example_geoip_bot 在 4 个群 left；
     // KairoClaw_bot 在 3 个群里 2 个 left）——发进去没人接，就是 38 次无回执的来源。
     if (!(await targetBotInChat(chatId, bot))) {
       // round 84：挡住要**可数**。round 55 加这个检查时只验证了"生效前有 5/6
@@ -188,7 +189,7 @@ export async function tryDelegateCommand(
 
     // round 169（计划第 2 步）：**arity-aware 的缺参闸。**
     //
-    // 现场（2026-09-23 15:05）：代发 /geo 给 uzumaru_geoip_bot 时 args 为空，
+    // 现场（2026-09-23 15:05）：代发 /geo 给 example_geoip_bot 时 args 为空，
     // 对端回用法说明，然后它自己编了个 8.8.8.8。第 1 步修"把退回当结果解"，
     // 这里修"根本就不该发的也发了"。
     //
@@ -422,8 +423,8 @@ function isProgressPlaceholder(text: string): boolean {
 
 // round 168（计划第 1 步）：**命令被对端退回**的识别，与 isProgressPlaceholder 同级。
 //
-// 现场（2026-09-23 15:05，群 -1003184176508）：
-//   15:05:20 代发 /geo 给 uzumaru_geoip_bot —— 无参数
+// 现场（2026-09-23 15:05，群 -1001000000002）：
+//   15:05:20 代发 /geo 给 example_geoip_bot —— 无参数
 //   15:05:22 对端回 "Please provide an IP or domain / Usage: /geo IP_or_domain"
 //   15:05:3x 它把这个当成"查询结果"，按 answerFromDelegation 的指示
 //            （"结果用不上或为空就说没查到"）解了一句"没查到相关数据喵"
@@ -564,7 +565,7 @@ export async function tryHandleDelegationReceipt(
     await redis.del(PENDING_KEY(chatId)).catch(() => {});
     incrCounter('delegation_receipt_usage_error_total', { chat: String(chatId) });
     logger.info(
-      { chatId, bot: pending.bot, cmd: pending.command, args: pending.args, preview: resultText.slice(0, 80) },
+      { chatId, bot: pending.bot, cmd: pending.command, args: pending.args, ...logTextMeta(resultText, 80) },
       'Delegation: receipt is a usage error, not a result',
     );
     try {

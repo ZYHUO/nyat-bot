@@ -17,7 +17,7 @@
 
 ```json
 [
-  {"bot":"uzumaru_geoip_bot","command":"/geo","usage_syntax":"/geo <IP>","use_scenario":"查询IP归属地与ASN","needs_reply":false,"needs_admin":false,"output_type":"text"}
+  {"bot":"example_geoip_bot","command":"/geo","usage_syntax":"/geo <IP>","use_scenario":"查询IP归属地与ASN","needs_reply":false,"needs_admin":false,"output_type":"text"}
 ]
 ```
 

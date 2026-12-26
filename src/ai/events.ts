@@ -89,12 +89,31 @@ export function emitLlmResult(usage: string, r: AICallResult, chatId?: number, o
   } catch { /* never throw from telemetry */ }
 }
 
-/** Emit a failed attempt (429 / timeout / fallback transition) so retries & per-label error rates are visible. */
-export function emitLlmError(usage: string, label: string, model: string, chatId?: number): void {
+/** Emit a failed attempt while preserving any usage the provider already reported. */
+export function emitLlmError(
+  usage: string,
+  label: string,
+  model: string,
+  chatId?: number,
+  error?: unknown,
+): void {
   try {
+    const details = error && typeof error === 'object' && 'details' in error
+      ? (error as { details?: { tokenUsage?: {
+          prompt: number; completion: number; total?: number; cached?: number; cacheWrite?: number; inputKnown?: boolean;
+        }; latencyMs?: number; providerRequests?: number; transportPath?: string } }).details
+      : undefined;
+    const tokenUsage = details?.tokenUsage;
     llmEvents.emit('result', {
       usage: metricDimension(usage), label: metricDimension(label), model: metricDimension(model), outcome: 'error',
-      latencyMs: 0, promptTokens: 0, completionTokens: 0, inputKnown: false,
+      latencyMs: validTokenCount(details?.latencyMs) ? details!.latencyMs! : 0,
+      promptTokens: validTokenCount(tokenUsage?.prompt) ? tokenUsage!.prompt : 0,
+      completionTokens: validTokenCount(tokenUsage?.completion) ? tokenUsage!.completion : 0,
+      cachedTokens: validTokenCount(tokenUsage?.cached) ? tokenUsage?.cached : undefined,
+      cacheWriteTokens: validTokenCount(tokenUsage?.cacheWrite) ? tokenUsage?.cacheWrite : undefined,
+      inputKnown: tokenUsage?.inputKnown === true && validTokenCount(tokenUsage.prompt),
+      transportPath: details?.transportPath && TRANSPORT_PATHS.has(details.transportPath) ? details.transportPath : undefined,
+      providerRequests: validTokenCount(details?.providerRequests) && details!.providerRequests! > 0 ? details!.providerRequests : undefined,
       chatId,
     } as LlmResultEvent);
   } catch { /* never throw from telemetry */ }

@@ -189,6 +189,20 @@ describe('chroma 检索与写入', () => {
       expect(r.map((m) => m.textContent)).toContain('词法独有的黑话');
     });
 
+    it('区分向量分数、BM25 名次和融合分数，并按 RRF 排序', async () => {
+      searchHits = [hit('向量命中', 0.9, 1)];
+      lexicalRows = [{ chromaId: `${CHAT}_42`, rank: -2.2 }, { chromaId: `${CHAT}_43`, rank: -1.1 }];
+      retrievePoints = [{ payload: payload('词法次优', 43) }, { payload: payload('词法最优', 42) }];
+      envState.MEMORY_HYBRID_ENABLED = true;
+      const r = await searchMemory(CHAT, '查询', 3);
+      expect(r.map(m => m.messageId)).toEqual([1, 42, 43]);
+      expect(r[0]).toMatchObject({ vectorScore: 0.9, fusedScore: 1 / 61 });
+      expect(r[0]).not.toHaveProperty('lexicalRank');
+      expect(r[1]).toMatchObject({ lexicalRank: -2.2, fusedScore: 1 / 61 });
+      expect(r[1]?.vectorScore).toBeUndefined();
+      expect(r[2]).toMatchObject({ lexicalRank: -1.1, fusedScore: 1 / 62 });
+    });
+
     it('词法路无命中时退化成纯向量,不报错', async () => {
       searchHits = [hit('a', 0.9, 1)];
       lexicalRows = [];
@@ -214,6 +228,7 @@ describe('chroma 检索与写入', () => {
       envState.MEMORY_HYBRID_ENABLED = true;
       const r = await searchMemory(CHAT, '查询');
       expect(r).toHaveLength(1);
+      expect(r[0]).toMatchObject({ vectorScore: 0.9, lexicalRank: -1, fusedScore: 2 / 61 });
     });
   });
 
@@ -338,6 +353,26 @@ describe('chroma 检索与写入', () => {
     it('没有分数的命中被丢(词法/融合路可能没有可比分数)', async () => {
       searchHits = [{ payload: { ...payload('无分', 1), visibility: 'contextual' } } as never];
       expect(await searchMemoryForInjection(CHAT, '查询')).toEqual([]);
+    });
+
+    it('BM25 独有命中无需伪造向量分数也可注入', async () => {
+      envState.MEMORY_HYBRID_ENABLED = true;
+      lexicalRows = [{ chromaId: `${CHAT}_42`, rank: -1.2 }];
+      retrievePoints = [{ payload: { ...payload('词法独有的纠正', 42), visibility: 'contextual' } }];
+      const r = await searchMemoryForInjection(CHAT, '查询');
+      expect(r).toHaveLength(1);
+      expect(r[0]).toMatchObject({ messageId: 42, lexicalRank: -1.2 });
+      expect(r[0]?.vectorScore).toBeUndefined();
+    });
+
+    it('低向量分数但 BM25 命中的记录仍可由词法证据注入', async () => {
+      envState.MEMORY_HYBRID_ENABLED = true;
+      searchHits = [{ payload: { ...payload('共同命中', 7), visibility: 'contextual' }, score: 0.2 }];
+      lexicalRows = [{ chromaId: `${CHAT}_7`, rank: -1 }];
+      retrievePoints = [{ payload: { ...payload('共同命中', 7), visibility: 'contextual' } }];
+      const r = await searchMemoryForInjection(CHAT, '查询');
+      expect(r).toHaveLength(1);
+      expect(r[0]).toMatchObject({ vectorScore: 0.2, lexicalRank: -1 });
     });
 
     it('空 query 不查', async () => {

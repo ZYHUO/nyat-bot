@@ -6,13 +6,14 @@ import { deliveryFailureStatus, requireSentDelivery, type DeliveryIdentity, type
 
 import { getBot } from '../bot.js';
 import { toMarkdownV2 } from './markdown.js';
+import { clearTelegramTextDenial, noteTelegramTextRejection } from './text-rights.js';
 import { shardMarkdownV2, TG_TEXT_LIMIT } from './shard.js';
 import { recordSpeech } from '../../tracking/speech-meter.js';
 import { recordBotReply } from '../../tracking/reply-activity.js';
 import { recordBotMessageForConnectivity } from '../../agent/reverse-valve.js';
 import { logger } from '../../shared/logger.js';
 import { getRedis } from '../../db/redis.js';
-import { incrCounter } from '../../metrics/registry.js';
+import { incrCounter, observeHistogram } from '../../metrics/registry.js';
 import {
   deletePlatformMessage, platformChatAction, platformConversation,
   rejectUnsupportedPlatformAction, sendPlatformText, sendPlatformMedia, reactPlatformMessage,
@@ -33,6 +34,50 @@ function recordConnectivityWindow(chatId: number, mid: number, ts: number): void
   });
 }
 const BASE_BACKOFF_MS = 1000;
+const MAX_SHARD_CONCURRENCY = 4;
+
+/** Carries whether the failed shard had crossed its own RPC boundary. */
+class ShardSendFailure {
+  constructor(readonly original: unknown, readonly attempted: boolean) {}
+}
+
+function shardConcurrencyFor(chatId: number): number {
+  const config = env() as Partial<ReturnType<typeof env>>;
+  if (!config.TELEGRAM_SHARD_CONCURRENCY_ENABLED) return 1;
+  const allowed = config.TELEGRAM_SHARD_CONCURRENCY_CHAT_IDS;
+  if (Array.isArray(allowed) && allowed.length > 0 && !allowed.includes(chatId)) return 1;
+  const configured = config.TELEGRAM_SHARD_CONCURRENCY;
+  return Math.min(MAX_SHARD_CONCURRENCY, Math.max(1, typeof configured === 'number' ? configured : 2));
+}
+
+/**
+ * First shard is always sent alone (fast first ACK). Remaining shards are
+ * dispatched in bounded FIFO batches; a failure stops new shards immediately
+ * while already-started shards settle so their real ACKs are preserved.
+ */
+async function sendRemainingShards(
+  shards: string[],
+  sendShard: (partIndex: number, md: string) => Promise<void>,
+  concurrency: number,
+): Promise<void> {
+  let nextIndex = 1;
+  let firstFailure: ShardSendFailure | undefined;
+  const worker = async (): Promise<void> => {
+    while (!firstFailure) {
+      const index = nextIndex++;
+      if (index >= shards.length) return;
+      try {
+        await sendShard(index, shards[index]!);
+      } catch (error) {
+        firstFailure ??= error instanceof ShardSendFailure ? error : new ShardSendFailure(error, false);
+        return;
+      }
+    }
+  };
+  const workerCount = Math.min(concurrency, Math.max(0, shards.length - 1));
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  if (firstFailure) throw firstFailure;
+}
 
 /** React to a message with a single emoji (Telegram setMessageReaction). Best-effort. */
 export async function reactToMessage(chatId: number, messageId: number, emoji: string): Promise<boolean> {
@@ -238,6 +283,7 @@ async function withRetry<T>(
       if (message.includes('429') || message.includes('Too Many Requests')) {
         const retryAfter = extractRetryAfter(message);
         const waitMs = retryAfter ? retryAfter * 1000 : BASE_BACKOFF_MS * Math.pow(2, attempt);
+        observeHistogram('telegram_429_backoff_ms', { operation }, waitMs);
         logger.warn({ attempt, waitMs, operation }, 'Telegram rate limited, backing off');
         await sleep(waitMs);
         continue;
@@ -287,8 +333,8 @@ function sleep(ms: number): Promise<void> {
  * round 60（新 goal，用户："前言不搭后语"）：同群 30 秒内**同文本**去重。
  *
  * 实测（2026-09-23，近 2 小时）：同一句话在 30 秒内被发两遍 2 次 ——
- *   -1003931124139  "能用 刚还在跑"          隔 7s
- *   -1004449419602  "确实，扫两眼也懒得翻了"  隔 19s
+ *   -1001000000006  "能用 刚还在跑"          隔 7s
+ *   -1001000000007  "确实，扫两眼也懒得翻了"  隔 19s
  *
  * 成因不是同一次任务内的分句重复（那个由 repliedAnchors 去重，round 1 就有），
  * 而是**两次独立回合**给出了同一句话——通常是同一波消息被评估了两次，
@@ -306,7 +352,7 @@ const DEDUP_TTL_SEC = 30;
  * **前缀去重**（round 65，2026-09-23 部署后回测校）。
  *
  * round 60 第一版按全文 hash，round 65 实测漏了这些
- * （-1004451430063，06:33-06:41，dedup 已生效后）：
+ * （-1001000000008，06:33-06:41，dedup 已生效后）：
  *   zz lll / zz lll 的 / zz lll / zz lll 的节点 / zz lll / zz lll
  * 用户看到的就是"同一句话反复说"——和 round 61 那个 14 连发同形。
  *
@@ -388,6 +434,8 @@ export async function sendMessageDetailed(
     chatId, ...(replyToId === undefined ? {} : { targetMessageId: replyToId }),
     ...(messageThreadId === undefined ? {} : { messageThreadId }),
   };
+  const sendStartedAt = Date.now();
+  const surface = chatId > 0 ? 'dm' : 'group';
   const parts: ConfirmedDeliveryPart[] = [];
   let attempted = false;
   let plannedPartCount = 1;
@@ -402,6 +450,7 @@ export async function sendMessageDetailed(
       const messageId = await sendPlatformText(chatId, text, replyToId);
       if (!Number.isSafeInteger(messageId) || messageId <= 0) throw new Error('invalid_platform_receipt');
       parts.push({ messageId, text, partIndex: 0 });
+      observeHistogram('telegram_send_ms', { stage: 'first_ack', surface }, Math.max(0, Date.now() - sendStartedAt));
     } else {
       assertTelegramPayload({ chat_id: chatId, reply_to_message_id: replyToId, message_thread_id: messageThreadId });
       let duplicate = false;
@@ -424,21 +473,43 @@ export async function sendMessageDetailed(
       }
       const shards = shardMarkdownV2(toMarkdownV2(text));
       plannedPartCount = shards.length;
-      for (const [partIndex, md] of shards.entries()) {
+      const sendShard = async (partIndex: number, md: string): Promise<void> => {
         // A rejected shard must fall back to THIS shard, never to the whole plan.
         const fallback = shards.length === 1 ? text : md.replace(/\\([_*[\]()~`>#+\-=|{}.!\\])/g, '$1');
-        const part = await sendMarkdownOnce(chatId, md, fallback, partIndex === 0 ? replyToId : undefined,
-          messageThreadId, beforeSend);
-        parts.push({ ...part, partIndex });
+        let shardAttempted = false;
+        const shardBeforeSend = () => {
+          shardAttempted = false;
+          identity?.beforeSend?.();
+          shardAttempted = true;
+        };
+        try {
+          const part = await sendMarkdownOnce(chatId, md, fallback, partIndex === 0 ? replyToId : undefined,
+            messageThreadId, shardBeforeSend);
+          parts.push({ ...part, partIndex });
+          if (partIndex === 0) {
+            observeHistogram('telegram_send_ms', { stage: 'first_ack', surface }, Math.max(0, Date.now() - sendStartedAt));
+          }
+        } catch (error) {
+          throw new ShardSendFailure(error, shardAttempted);
+        }
+      };
+      // First shard always goes alone so later shards cannot delay its ACK.
+      await sendShard(0, shards[0]!);
+      if (shards.length > 1) {
+        await sendRemainingShards(shards, sendShard, shardConcurrencyFor(chatId));
       }
     }
     return { ...base, status: 'sent', parts, plannedPartCount };
-  } catch (error) {
-    return { ...base, status: deliveryFailureStatus(error, attempted), reason: 'transport_unconfirmed',
+  } catch (caught) {
+    const error = caught instanceof ShardSendFailure ? caught.original : caught;
+    const wasAttempted = caught instanceof ShardSendFailure ? caught.attempted : attempted;
+    return { ...base, status: deliveryFailureStatus(error, wasAttempted), reason: 'transport_unconfirmed',
       parts, plannedPartCount, error };
   } finally {
+    parts.sort((a, b) => a.partIndex - b.partIndex);
     // Metrics/anchor state reflect ACKs, not the planned count or a suppression sentinel.
     if (parts.length > 0) {
+      observeHistogram('telegram_send_ms', { stage: 'complete', surface }, Math.max(0, Date.now() - sendStartedAt));
       recordSpeech(); recordBotReply(chatId);
       recordConnectivityWindow(chatId, parts[0]!.messageId, Math.floor(Date.now() / 1000));
       if (identity?.markAnswered !== false && parts.length === plannedPartCount && replyToId && replyToId > 0) {
@@ -466,8 +537,12 @@ async function sendMarkdownOnce(
       const result = await bot.api.sendMessage(chatId, content, {
         ...(markdown ? { parse_mode: 'MarkdownV2' as const } : {}), ...threadParam,
         ...(withAnchor && anchor ? { reply_parameters: replyParams, reply_to_message_id: anchor } : {}),
+      }).catch((error: unknown) => {
+        const persistence = noteTelegramTextRejection(chatId, error);
+        return persistence ? persistence.then(() => { throw error; }) : Promise.reject(error);
       });
       if (!Number.isSafeInteger(result.message_id) || result.message_id <= 0) throw new Error('invalid_platform_receipt');
+      await clearTelegramTextDenial(chatId);
       return { messageId: result.message_id, text: result.text ?? (markdown ? plainFallback : content) };
     };
     const parseRejected = (error: unknown): boolean => {

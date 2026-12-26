@@ -158,19 +158,19 @@ describe('bot group metadata directory (real identity and owner gates)', () => {
   });
 
   it('configured broadcast channel appears in the owner directory as chatKind=channel, and only when enabled', async () => {
-    Object.assign(f.config, { CHANNEL_CHAT_ENABLED: true, DREAM_JOURNAL_CHAT_ID: 3954993432 });
-    f.getChat.mockImplementation(async (id: number) => id === -1003954993432
-      ? { id, type: 'channel', title: '啾咪囝の碎碎念' }
+    Object.assign(f.config, { CHANNEL_CHAT_ENABLED: true, DREAM_JOURNAL_CHAT_ID: 1234567890 });
+    f.getChat.mockImplementation(async (id: number) => id === -1001234567890
+      ? { id, type: 'channel', title: '啾咪囝の碎碎念', username: 'jiumijuan' }
       : { id, type: 'supergroup', title: '赣江院 TG 合成群' });
-    f.getMember.mockImplementation(async (id: number) => ({ user: { id: 100 }, status: id === -1003954993432 ? 'administrator' : 'member' }));
+    f.getMember.mockImplementation(async (id: number) => ({ user: { id: 100 }, status: id === -1001234567890 ? 'administrator' : 'member', ...(id === -1001234567890 ? { can_post_messages: true } : {}) }));
     const result = await findBotGroups(77, 77, '');
-    const channel = result.groups.find(group => group.chatId === -1003954993432);
-    expect(channel).toMatchObject({ chatKind: 'channel', platform: 'telegram', title: '啾咪囝の碎碎念', membership: 'member', contentAccess: 'not_granted' });
+    const channel = result.groups.find(group => group.chatId === -1001234567890);
+    expect(channel).toMatchObject({ chatKind: 'channel', canPost: true, link: 'https://t.me/jiumijuan', platform: 'telegram', title: '啾咪囝の碎碎念', membership: 'member', contentAccess: 'not_granted' });
     expect(result.groups.filter(group => group.chatKind === 'group').length).toBeGreaterThan(0);
     // 关闭开关后频道条目消失（群目录不受影响）
     Object.assign(f.config, { CHANNEL_CHAT_ENABLED: false });
     const off = await findBotGroups(77, 77, '');
-    expect(off.groups.some(group => group.chatId === -1003954993432)).toBe(false);
+    expect(off.groups.some(group => group.chatId === -1001234567890)).toBe(false);
   });
 
   it('returns invalid query without any lookup; empty text lists only authorized metadata', async () => {

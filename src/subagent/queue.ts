@@ -16,8 +16,17 @@ import {
 import { emitTaskRuntimeEvent } from '../agent/task-runtime-events.js';
 import { checkCodeActTaskActivation, holdCodeActTask, requireCodeActActivation } from './activation-policy.js';
 import { beginCodeActDrain, drainLocalCodeActWork, finishCodeActAdmissions, isCodeActDraining, trackCodeActAdmission } from './work-lifecycle.js';
+import { isPlatformInternalId } from '../platform/identity-store.js';
 
 export const CODEACT_QUEUE_NAME = 'xxb-codeact';
+
+const BACKGROUND_TASK_PREFIX = /^(?:selfplay|dreaming|goal)_/;
+
+/** Telegram DMs first, then group conversations, then autonomous background work. */
+export function codeActJobPriority(task: Pick<DispatchTask, 'id' | 'chatId' | 'executionMode' | 'backgroundOrigin'>): number {
+  if (task.executionMode === 'background' || task.backgroundOrigin || BACKGROUND_TASK_PREFIX.test(task.id)) return 1000;
+  return task.chatId > 0 && !isPlatformInternalId(task.chatId) ? 0 : 100;
+}
 
 let _queue: Queue<DispatchTask> | undefined;
 let _worker: Worker<DispatchTask> | undefined;
@@ -55,6 +64,7 @@ async function enqueueCodeActJobInner(task: DispatchTask): Promise<void> {
   try {
     await getCodeActQueue().add('codeact', task, {
       jobId: `codeact-${task.id}`,
+      priority: codeActJobPriority(task),
     });
   } catch (err) {
     if (isCodeActDraining()) throw err;
@@ -94,6 +104,7 @@ async function enqueueResumeCodeActJobInner(task: DispatchTask): Promise<void> {
       {
         jobId: `codeact-${task.id}-seg${task.segment ?? 0}`,
         attempts: 1,
+        priority: codeActJobPriority(task),
       },
     );
   } catch (err) {

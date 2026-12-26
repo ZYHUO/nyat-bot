@@ -33,7 +33,7 @@
       const pluginId = new URLSearchParams(window.location.search).get('plugin');
       if (!pluginId) return;
       const listed = state.plugins.find(function (plugin) { return plugin.id === pluginId; });
-      openDetail(listed || { id: pluginId, name: '插件详情' });
+      openDetail(listed || { id: pluginId, name: 'Mod详情' });
     });
   }
 
@@ -238,6 +238,7 @@
       renderCatalog();
     } catch (error) {
       if (requestId !== state.requestId || Market.isAbortError(error)) return;
+      if (error.status === 401) { window.location.href = '/market/admin/'; return; }
       state.error = error.message || '无法加载目录。';
       renderState();
     } finally {
@@ -260,24 +261,24 @@
 
     if (state.error) {
       dom.errorMessage.textContent = state.error;
-      dom.resultMeta.textContent = hasPlugins ? state.plugins.length + ' 个插件已加载' : '目录暂不可用';
+      dom.resultMeta.textContent = hasPlugins ? state.plugins.length + ' 个Mod已加载' : '目录暂不可用';
     } else if (state.loading && !hasPlugins) {
-      dom.resultMeta.textContent = '正在加载插件…';
+      dom.resultMeta.textContent = '正在加载Mod…';
     } else if (state.loading) {
-      dom.resultMeta.textContent = '正在加载更多插件…';
+      dom.resultMeta.textContent = '正在加载更多Mod…';
     } else if (hasPlugins) {
       const suffix = state.nextCursor ? ' 个已加载' : '';
-      dom.resultMeta.textContent = state.plugins.length + ' 个插件' + suffix;
+      dom.resultMeta.textContent = state.plugins.length + ' 个Mod' + suffix;
     } else {
-      dom.resultMeta.textContent = '0 个插件';
+      dom.resultMeta.textContent = '0 个Mod';
     }
 
     if (!hasPlugins && !state.loading && !state.error) {
       const filtered = Boolean(state.q) || state.kind !== 'all';
-      dom.emptyTitle.textContent = filtered ? '没有匹配的插件' : '目录为空';
+      dom.emptyTitle.textContent = filtered ? '没有匹配的Mod' : '目录为空';
       dom.emptyBody.textContent = filtered
-        ? '请尝试其他搜索词，或清除插件类型筛选条件。'
-        : '已批准的插件发布后会显示在这里。';
+        ? '请尝试其他搜索词，或清除Mod类型筛选条件。'
+        : '已批准的Mod发布后会显示在这里。';
       dom.emptyReset.hidden = !filtered;
     }
 
@@ -309,7 +310,7 @@
     titleButton.type = 'button';
     titleButton.dataset.action = 'detail';
     titleButton.dataset.id = plugin.id;
-    titleButton.textContent = plugin.name || plugin.id || '未命名插件';
+    titleButton.textContent = plugin.name || plugin.id || '未命名Mod';
     heading.appendChild(titleButton);
     card.appendChild(heading);
 
@@ -388,7 +389,7 @@
   async function openDetail(plugin) {
     currentDetail = plugin;
     const requestId = ++detailRequestId;
-    dom.detailTitle.textContent = plugin.name || '插件详情';
+    dom.detailTitle.textContent = plugin.name || 'Mod详情';
     Market.clear(dom.detailBadges);
     dom.detailBadges.appendChild(Market.badge('加载中', 'quiet'));
     setDetailState('loading');
@@ -398,7 +399,7 @@
       const data = await Market.get('/plugins/' + encodeURIComponent(plugin.id));
       if (requestId !== detailRequestId) return;
       if (!data || !data.plugin || typeof data.plugin !== 'object') {
-        throw new Market.MarketError('服务器返回了无效的插件详情响应。', 0, 'invalid_response');
+        throw new Market.MarketError('服务器返回了无效的Mod详情响应。', 0, 'invalid_response');
       }
       const detail = data.plugin;
       currentDetail = detail;
@@ -406,13 +407,14 @@
       setDetailState('content');
     } catch (error) {
       if (requestId !== detailRequestId || Market.isAbortError(error)) return;
-      dom.detailErrorText.textContent = error.message || '无法加载插件详情。';
+      if (error.status === 401) { window.location.href = '/market/admin/'; return; }
+      dom.detailErrorText.textContent = error.message || '无法加载Mod详情。';
       setDetailState('error');
     }
   }
 
   function fillDetail(plugin) {
-    dom.detailTitle.textContent = plugin.name || plugin.id || '插件详情';
+    dom.detailTitle.textContent = plugin.name || plugin.id || 'Mod详情';
     Market.clear(dom.detailBadges);
     renderKindBadges(dom.detailBadges, plugin.kinds);
     dom.detailBadges.appendChild(Market.badge(Market.sourceLabel(plugin.source), 'quiet'));
@@ -466,7 +468,7 @@
   async function openInstall(plugin) {
     currentInstall = plugin;
     const requestId = ++installRequestId;
-    dom.installTitle.textContent = plugin.name || '安装插件';
+    dom.installTitle.textContent = plugin.name || '安装Mod';
     dom.installPrompt.value = '';
     dom.qqPrompt.value = '';
     dom.telegramLink.hidden = true;
@@ -495,6 +497,7 @@
       setInstallState('content');
     } catch (error) {
       if (requestId !== installRequestId || Market.isAbortError(error)) return;
+      if (error.status === 401) { window.location.href = '/market/admin/'; return; }
       dom.installErrorText.textContent = error.message || '无法加载安装说明。';
       setInstallState('error');
     }
